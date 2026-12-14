@@ -18,9 +18,10 @@ the code has run. Ctrl+C cancels unfinished input or interrupts a running Ject
 loop without restarting your session; a blocking native function may not stop
 until it returns.
 
-- **Tab** completes keywords, live names, module exports, and fields of bound
-  objects. A unique completion appears as you type; Right Arrow at the end of
-  the line accepts it. Strings and comments are left alone.
+- **Tab** completes keywords, live names, standard modules and installed
+  dependency names after `import "`, plus exports and fields of bound objects.
+  Right Arrow at the end of the line accepts a unique inline suggestion.
+  Comments and ordinary strings are left alone.
 - **Up/Down** browse history; **Ctrl+R** searches it. A completed multiline
   submission is stored as one history entry.
 - **`:bindings`** lists live names with their runtime types.
