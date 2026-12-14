@@ -169,7 +169,25 @@ def main(executable):
             repl.send("let bonus = 40\x0fbonus + 2\r")
             repl.result(42)
             repl.finish()
-    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, and whole-cell editing passed.")
+        with Session(executable, root) as repl:
+            repl.send(":record crashed.jrep\r")
+            repl.expect(rb"Recording completed cells")
+            repl.prompt()
+            repl.send('let checkpoint = 41; print "checkpoint durable"\r')
+            repl.expect(rb"\r\ncheckpoint durable\r\n")
+            repl.prompt()
+            # Deliberately skip normal shutdown; __exit__ sends SIGKILL.
+        with Session(executable, root) as repl:
+            repl.send(":restore crashed.jrep\r")
+            repl.expect(rb"Restored 1 completed cells\.")
+            repl.prompt()
+            repl.send(":type checkpoint\r")
+            repl.expect(rb"checkpoint: integer")
+            repl.prompt()
+            repl.send("checkpoint + 1\r")
+            repl.result(42)
+            repl.finish()
+    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, and crash recovery passed.")
 
 
 if __name__ == "__main__":
