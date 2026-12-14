@@ -35,3 +35,17 @@ History defaults to `.ject_history` in the current working directory. Set
 history. Submissions beginning with a space are not recorded. Avoid entering
 secrets directly: even with disk history disabled, terminal scrollback can
 retain them.
+
+
+Syntax colors use the terminal palette. Set `NO_COLOR=1` for plain editing.
+
+## Editing a whole submission
+
+Start `ject repl --cell` in a terminal to keep the whole submission editable.
+Enter adds a line while the parser needs more input, and runs the cell once it
+is complete. Use Up and Down to move through a cell's lines, and Tab on an
+empty continuation line to indent. Ctrl+O (or Alt+Enter on terminals that
+forward it) adds a line even when the code is already complete.
+
+The default mode keeps the separate `.. ` prompt for editor integrations that
+expect it. Piped input uses the default behavior with or without `--cell`.
