@@ -26,7 +26,8 @@ until it returns.
   submission is stored as one history entry.
 - **`:bindings`** lists live names with their runtime types.
 - **`:type NAME`** shows a binding's type, and **`:inspect NAME`** shows a bounded
-  preview without invoking the binding. Long or recursive values are abbreviated.
+  preview without invoking the binding. Use a dotted name like `:inspect math.gcd`
+  to inspect an imported function. Long or recursive values are abbreviated.
 - **`:reset`** clears the session, not the history.
 - **`:quit`**, **`exit`**, or **Ctrl+D** at an empty prompt exit.
 
