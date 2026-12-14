@@ -21,7 +21,15 @@ use std::sync::{
     Arc,
 };
 
-const COMMANDS: &[&str] = &[":bindings", ":help", ":inspect", ":quit", ":reset", ":type"];
+const COMMANDS: &[&str] = &[
+    ":bindings",
+    ":help",
+    ":inspect",
+    ":members",
+    ":quit",
+    ":reset",
+    ":type",
+];
 const KEYWORDS: &[&str] = &[
     "as", "break", "catch", "const", "continue", "do", "else", "elif", "end", "false", "fn", "for",
     "from", "if", "import", "in", "let", "match", "new", "nil", "print", "return", "struct",
@@ -31,12 +39,12 @@ const KEYWORDS: &[&str] = &[
 #[derive(Default)]
 struct BindingInfo {
     kind: String,
-    members: BTreeSet<String>,
 }
 
 #[derive(Default)]
 struct ReplHelper {
     bindings: BTreeMap<String, BindingInfo>,
+    completion_members: BTreeMap<String, BTreeSet<String>>,
     import_names: BTreeSet<String>,
     pending: String,
     cell_mode: bool,
@@ -54,20 +62,25 @@ impl ReplHelper {
 
     fn update(&mut self, interpreter: &Interpreter) {
         self.bindings.clear();
+        self.completion_members.clear();
+        let mut budget = 8192;
         interpreter.visit_repl_bindings(|name, value| {
-            let members = match value {
-                Value::ModuleObject(m) => m.keys().cloned().collect(),
-                Value::StructInstance { fields, .. } => fields.keys().cloned().collect(),
-                Value::Dictionary(m) => m.borrow().keys().cloned().collect(),
-                _ => BTreeSet::new(),
-            };
             self.bindings.insert(
                 name.into(),
                 BindingInfo {
                     kind: value.type_name().into(),
-                    members,
                 },
             );
+            let mut per_binding = budget.min(128);
+            let initial = per_binding;
+            snapshot_members(
+                name,
+                value,
+                5,
+                &mut per_binding,
+                &mut self.completion_members,
+            );
+            budget -= initial - per_binding;
         });
     }
 
@@ -84,6 +97,8 @@ impl ReplHelper {
             if let Some(prefix) = head
                 .strip_prefix(":type ")
                 .or_else(|| head.strip_prefix(":inspect "))
+                .or_else(|| head.strip_prefix(":members "))
+                .or_else(|| head.strip_prefix(":bindings "))
             {
                 if prefix.contains('.') {
                     if let Some(matches) = self.member_candidates(before, start) {
@@ -184,28 +199,91 @@ impl ReplHelper {
         let object_start = object
             .char_indices()
             .rev()
-            .find(|&(_, c)| !ident(c))
+            .find(|&(_, c)| !ident(c) && !matches!(c, '.' | '[' | ']'))
             .map_or(0, |(i, c)| i + c.len_utf8());
-        let name = &object[object_start..];
-        if object[..object_start].ends_with('.') {
-            return Some(Vec::new());
-        }
+        let path = &object[object_start..];
         let prefix = &before[start..];
         Some(
-            self.bindings
-                .get(name)
+            self.completion_members
+                .get(path)
                 .into_iter()
-                .flat_map(|b| b.members.iter())
-                .filter(|s| {
-                    s.starts_with(prefix)
-                        && s.chars()
-                            .next()
-                            .is_some_and(|c| c.is_alphabetic() || c == '_')
-                        && s.chars().all(ident)
-                })
+                .flatten()
+                .filter(|s| s.starts_with(prefix))
                 .cloned()
                 .collect(),
         )
+    }
+}
+
+fn completion_key(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+fn snapshot_members(
+    path: &str,
+    value: &Value,
+    depth: usize,
+    budget: &mut usize,
+    output: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    use std::collections::HashMap;
+    if depth == 0 || *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+    let mut fields = |map: &HashMap<String, Value>| {
+        let mut keys = BTreeSet::new();
+        const MAX_KEYS: usize = 96;
+        for key in map.keys().filter(|key| completion_key(key)) {
+            if keys.len() < MAX_KEYS || keys.last().is_some_and(|last| key < *last) {
+                keys.insert(key);
+                if keys.len() > MAX_KEYS {
+                    keys.pop_last();
+                }
+            }
+        }
+        if !keys.is_empty() {
+            output.insert(
+                path.to_owned(),
+                keys.iter().map(|name| (*name).clone()).collect(),
+            );
+        }
+        for key in keys {
+            if *budget == 0 {
+                break;
+            }
+            snapshot_members(
+                &format!("{path}.{key}"),
+                &map[key],
+                depth - 1,
+                budget,
+                output,
+            );
+        }
+    };
+    match value {
+        Value::ModuleObject(map) => fields(map),
+        Value::StructInstance { fields: map, .. } => fields(map),
+        Value::Dictionary(map) => fields(&map.borrow()),
+        Value::Array(values) => {
+            for (index, item) in values.borrow().iter().take(24).enumerate() {
+                if *budget == 0 {
+                    break;
+                }
+                snapshot_members(&format!("{path}[{index}]"), item, depth - 1, budget, output);
+            }
+        }
+        Value::UniqueArray(values) => {
+            for (index, item) in values.iter().take(24).enumerate() {
+                if *budget == 0 {
+                    break;
+                }
+                snapshot_members(&format!("{path}[{index}]"), item, depth - 1, budget, output);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -509,37 +587,50 @@ pub(crate) fn run(edit_cells: bool) {
     }
 }
 
+const INSPECTION_USAGE: &str =
+    "Use a binding or member name, for example :inspect math.gcd or :inspect rows[0].name";
+
 fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &Interpreter) {
-    match line {
-        ":help" => println!(":bindings         List names and runtime types\n:type NAME        Show the runtime type of a binding\n:inspect NAME     Preview a binding without evaluating code\n:reset            Start a fresh session\n:quit             Exit the REPL"),
+    let (action, path) = line
+        .split_once(char::is_whitespace)
+        .map_or((line, ""), |(verb, rest)| (verb, rest.trim()));
+    match action {
+        ":help" => println!(
+            ":bindings [PREFIX]   List names and runtime types
+:type PATH           Show the runtime type of a binding or member
+:inspect PATH        Preview a value without evaluating code
+:members PATH        List fields, keys, or array entries with runtime types
+:reset               Start a fresh session
+:quit                Exit the REPL"
+        ),
         ":bindings" => {
-            for (name, info) in bindings {
+            let mut list = bindings
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .peekable();
+            if list.peek().is_none() {
+                println!("No bindings match {path:?}");
+            }
+            for (name, info) in list {
                 println!("{name}: {}", info.kind);
             }
         }
-        ":type" => eprintln!("Usage: :type NAME[.MEMBER]"),
-        ":inspect" => eprintln!("Usage: :inspect NAME[.MEMBER]"),
-        other if other.starts_with(":inspect ") || other.starts_with(":type ") => {
-            let (action, path) = other.split_once(' ').expect("matched command argument");
-            let path = path.trim();
-            let parts: Vec<_> = path.split('.').collect();
-            let valid = |part: &&str| {
-                let mut chars = part.chars();
-                chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
-                    && chars.all(|c| c == '_' || c.is_alphanumeric())
-            };
-            if parts.len() > 16 || !parts.iter().all(valid) {
-                eprintln!("Use a binding or member name, for example :inspect math.gcd");
+        ":inspect" | ":type" | ":members" if path.is_empty() => {
+            eprintln!("Usage: {action} NAME[.MEMBER][INDEX]");
+        }
+        ":inspect" | ":type" | ":members" => {
+            let Some((root, parts)) = parse_inspect_path(path) else {
+                eprintln!("{INSPECTION_USAGE}");
                 return;
-            }
+            };
             let mut found = false;
             interpreter.visit_repl_bindings(|candidate, value| {
-                if candidate == parts[0] {
-                    found = inspect_path(path, value, &parts[1..], action == ":inspect");
+                if candidate == root {
+                    found = inspect_path(path, value, &parts, action);
                 }
             });
             if !found {
-                if parts.len() == 1 {
+                if parts.is_empty() {
                     eprintln!("No binding named {path:?}");
                 } else {
                     eprintln!("No binding or member matches {path:?}");
@@ -550,21 +641,118 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
     }
 }
 
-fn inspect_path(display: &str, value: &Value, path: &[&str], show_value: bool) -> bool {
-    let Some((&name, rest)) = path.split_first() else {
-        if show_value {
-            println!("{display}: {} = {}", value.type_name(), preview(value));
-        } else {
-            println!("{display}: {}", value.type_name());
+enum InspectPart {
+    Field(String),
+    Index(usize),
+}
+
+/// Deliberately parse only a binding and literal selectors, not Ject expressions.
+fn parse_inspect_path(path: &str) -> Option<(String, Vec<InspectPart>)> {
+    use crate::lexer::Token;
+    if path.len() > 4096 {
+        return None;
+    }
+    let mut tokens = Lexer::new(path).tokenize().into_iter();
+    let Token::Identifier(root) = tokens.next()? else {
+        return None;
+    };
+    let mut parts = Vec::new();
+    loop {
+        let token = tokens.next()?;
+        if token == Token::Eof {
+            return Some((root, parts));
+        }
+        if parts.len() >= 16 {
+            return None;
+        }
+        let part = match token {
+            Token::Dot => match tokens.next()? {
+                Token::Identifier(name) => InspectPart::Field(name),
+                _ => return None,
+            },
+            Token::LeftBracket => {
+                let part = match tokens.next()? {
+                    Token::Integer(index) => InspectPart::Index(index.try_into().ok()?),
+                    Token::String(key) => InspectPart::Field(key),
+                    _ => return None,
+                };
+                if tokens.next()? != Token::RightBracket {
+                    return None;
+                }
+                part
+            }
+            _ => return None,
+        };
+        parts.push(part);
+    }
+}
+
+fn inspect_path(display: &str, value: &Value, path: &[InspectPart], action: &str) -> bool {
+    let Some((part, rest)) = path.split_first() else {
+        match action {
+            ":members" => list_members(display, value),
+            ":inspect" => println!("{display}: {} = {}", value.type_name(), preview(value)),
+            _ => println!("{display}: {}", value.type_name()),
         }
         return true;
     };
-    let visit = |child: &Value| inspect_path(display, child, rest, show_value);
-    match value {
-        Value::ModuleObject(m) => m.get(name).is_some_and(visit),
-        Value::StructInstance { fields, .. } => fields.get(name).is_some_and(visit),
-        Value::Dictionary(m) => m.borrow().get(name).is_some_and(visit),
+    let visit = |child: &Value| inspect_path(display, child, rest, action);
+    match (part, value) {
+        (InspectPart::Field(name), Value::ModuleObject(m)) => m.get(name).is_some_and(visit),
+        (InspectPart::Field(name), Value::StructInstance { fields, .. }) => {
+            fields.get(name).is_some_and(visit)
+        }
+        (InspectPart::Field(name), Value::Dictionary(m)) => m.borrow().get(name).is_some_and(visit),
+        (InspectPart::Index(index), Value::Array(values)) => {
+            values.borrow().get(*index).is_some_and(visit)
+        }
+        (InspectPart::Index(index), Value::UniqueArray(values)) => {
+            values.get(*index).is_some_and(visit)
+        }
         _ => false,
+    }
+}
+
+fn list_members(display: &str, value: &Value) {
+    use std::collections::HashMap;
+    const MAX_MEMBERS: usize = 24;
+    let fields = |map: &HashMap<String, Value>| {
+        let mut keys = BTreeSet::new();
+        for key in map.keys() {
+            if keys.len() < MAX_MEMBERS || keys.last().is_some_and(|last| key < *last) {
+                keys.insert(key);
+                if keys.len() > MAX_MEMBERS {
+                    keys.pop_last();
+                }
+            }
+        }
+        for key in keys {
+            let prefix: String = key.chars().take(96).collect();
+            let ellipsis = if prefix.len() < key.len() { "…" } else { "" };
+            println!("  {prefix:?}{ellipsis}: {}", map[key].type_name());
+        }
+        map.len()
+    };
+    let indices = |values: &[Value]| {
+        for (index, item) in values.iter().take(MAX_MEMBERS).enumerate() {
+            println!("  [{index}]: {}", item.type_name());
+        }
+        values.len()
+    };
+    let count = match value {
+        Value::ModuleObject(exports) => fields(exports),
+        Value::StructInstance {
+            fields: members, ..
+        } => fields(members),
+        Value::Dictionary(map) => fields(&map.borrow()),
+        Value::Array(values) => indices(&values.borrow()),
+        Value::UniqueArray(values) => indices(values),
+        _ => 0,
+    };
+    if count == 0 {
+        println!("{display}: {} (no members)", value.type_name());
+    } else if count > MAX_MEMBERS {
+        println!("  … {} more", count - MAX_MEMBERS);
     }
 }
 
