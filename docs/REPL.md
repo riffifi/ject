@@ -1,0 +1,36 @@
+# The Ject REPL
+
+Run `ject` or `ject repl` from your project. Imports use the project's normal
+dependency resolution; its native trust rules still apply. The session keeps
+values, imports and functions until you reset or leave.
+
+```ject
+let quantity = 6
+fn total(price)
+    return price * quantity
+end
+total(7)
+```
+
+The final expression displays `42`. You can leave blank lines inside blocks and
+grouped expressions. The `.. ` prompt means the parser needs more input, not that
+the code has run. Ctrl+C cancels unfinished input or interrupts a running Ject
+loop without restarting your session; a blocking native function may not stop
+until it returns.
+
+- **Tab** completes keywords, live names, module exports, and fields of bound
+  objects. A unique completion appears as you type; Right Arrow at the end of
+  the line accepts it. Strings and comments are left alone.
+- **Up/Down** browse history; **Ctrl+R** searches it. A completed multiline
+  submission is stored as one history entry.
+- **`:bindings`** lists live names with their runtime types.
+- **`:type NAME`** shows a binding's type, and **`:inspect NAME`** shows a bounded
+  preview without invoking the binding. Long or recursive values are abbreviated.
+- **`:reset`** clears the session, not the history.
+- **`:quit`**, **`exit`**, or **Ctrl+D** at an empty prompt exit.
+
+History defaults to `.ject_history` in the current working directory. Set
+`JECT_REPL_HISTORY` to an alternate path, or to an empty value to disable disk
+history. Submissions beginning with a space are not recorded. Avoid entering
+secrets directly: even with disk history disabled, terminal scrollback can
+retain them.
