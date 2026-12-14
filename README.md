@@ -82,6 +82,8 @@ Open the REPL:
 ject
 ```
 
+See the [REPL guide](docs/REPL.md) for multiline input, live completion and inspection.
+
 Run a file:
 
 ```sh
