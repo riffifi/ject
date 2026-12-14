@@ -27,7 +27,13 @@ until it returns.
 - **`:bindings`** lists live names with their runtime types.
 - **`:type NAME`** shows a binding's type, and **`:inspect NAME`** shows a bounded
   preview without invoking the binding. Use a dotted name like `:inspect math.gcd`
-  to inspect an imported function. Long or recursive values are abbreviated.
+  to inspect an imported function. Literal array indices and dictionary keys work
+  too: `:inspect rows[0].name` or `:inspect config["retry.count"]`. Calls and
+  computed indices are not evaluated. Long or recursive values are abbreviated.
+- **`:members PATH`** lists up to 24 fields, dictionary keys, or array entries
+  with their runtime types. **`:bindings PREFIX`** narrows the binding list.
+  Tab completion follows nested members, including early array entries, without
+  running the program. The completion index is bounded for large values.
 - **`:reset`** clears the session, not the history.
 - **`:quit`**, **`exit`**, or **Ctrl+D** at an empty prompt exit.
 
