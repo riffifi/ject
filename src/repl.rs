@@ -33,10 +33,19 @@ struct BindingInfo {
 #[derive(Default)]
 struct ReplHelper {
     bindings: BTreeMap<String, BindingInfo>,
+    import_names: BTreeSet<String>,
     pending: String,
 }
 
 impl ReplHelper {
+    fn load_imports(&mut self, interpreter: &Interpreter) {
+        self.import_names = crate::stdlib::embedded_stdlib_module_names()
+            .chain(std::iter::once("base"))
+            .map(str::to_owned)
+            .chain(interpreter.repl_package_names().map(str::to_owned))
+            .collect();
+    }
+
     fn update(&mut self, interpreter: &Interpreter) {
         self.bindings.clear();
         interpreter.visit_repl_bindings(|name, value| {
@@ -101,6 +110,36 @@ impl ReplHelper {
         source.push_str(before);
         let mut lexer = Lexer::new(&source);
         let tokens = lexer.tokenize_with_positions();
+        use crate::lexer::Token;
+        if let [.., introducer, literal, eof] = tokens.as_slice() {
+            if matches!(introducer.token, Token::Import | Token::From)
+                && matches!(literal.token, Token::UnterminatedString)
+                && matches!(eof.token, Token::Eof)
+                && literal.position.line == eof.position.line
+            {
+                let quote_start = source
+                    .char_indices()
+                    .nth(literal.position.position)
+                    .map_or(source.len(), |(i, _)| i);
+                let name_start = quote_start.saturating_add(1);
+                let local_offset = source.len() - before.len();
+                if name_start >= local_offset && name_start <= source.len() {
+                    let prefix = &source[name_start..];
+                    if prefix
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+                    {
+                        let imports = self
+                            .import_names
+                            .iter()
+                            .filter(|name| name.starts_with(prefix))
+                            .map(|name| format!("{name}\""))
+                            .collect();
+                        return (name_start - local_offset, imports);
+                    }
+                }
+            }
+        }
         if lexer.ends_in_line_comment()
             || tokens.iter().any(|t| {
                 matches!(
@@ -240,7 +279,9 @@ pub(crate) fn run() {
             return;
         }
     };
-    editor.set_helper(Some(ReplHelper::default()));
+    let mut helper = ReplHelper::default();
+    helper.load_imports(&interpreter);
+    editor.set_helper(Some(helper));
 
     let history = match env::var_os("JECT_REPL_HISTORY") {
         Some(path) if path.is_empty() => None,
@@ -273,6 +314,10 @@ pub(crate) fn run() {
                         if trimmed == ":reset" {
                             interpreter = new_interpreter();
                             linter = Linter::new();
+                            editor
+                                .helper_mut()
+                                .expect("installed REPL helper")
+                                .load_imports(&interpreter);
                             println!("Session reset.");
                         } else {
                             command(

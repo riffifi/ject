@@ -1117,25 +1117,32 @@ pub fn get_module(name: &str) -> Option<HashMap<String, Value>> {
     }
 }
 
+const EMBEDDED_STDLIB: &[(&str, &str)] = &[
+    ("math", include_str!("../stdlib/math.ject")),
+    ("array", include_str!("../stdlib/array.ject")),
+    ("string", include_str!("../stdlib/string.ject")),
+    ("io", include_str!("../stdlib/io.ject")),
+    ("http", include_str!("../stdlib/http.ject")),
+    ("json", include_str!("../stdlib/json.ject")),
+    ("system", include_str!("../stdlib/system.ject")),
+    ("datetime", include_str!("../stdlib/datetime.ject")),
+    ("util", include_str!("../stdlib/util.ject")),
+    ("collections", include_str!("../stdlib/collections.ject")),
+    ("color", include_str!("../stdlib/color.ject")),
+    ("table", include_str!("../stdlib/table.ject")),
+];
+
 /// Embedded stdlib module source fallback.
 /// This lets `import "system"` / `import "datetime"` work even when runtime cwd
 /// does not contain a `stdlib/` folder (e.g. running installed `ject` globally).
 pub fn embedded_stdlib_module_source(name: &str) -> Option<&'static str> {
-    match name {
-        "math" => Some(include_str!("../stdlib/math.ject")),
-        "array" => Some(include_str!("../stdlib/array.ject")),
-        "string" => Some(include_str!("../stdlib/string.ject")),
-        "io" => Some(include_str!("../stdlib/io.ject")),
-        "http" => Some(include_str!("../stdlib/http.ject")),
-        "json" => Some(include_str!("../stdlib/json.ject")),
-        "system" => Some(include_str!("../stdlib/system.ject")),
-        "datetime" => Some(include_str!("../stdlib/datetime.ject")),
-        "util" => Some(include_str!("../stdlib/util.ject")),
-        "collections" => Some(include_str!("../stdlib/collections.ject")),
-        "color" => Some(include_str!("../stdlib/color.ject")),
-        "table" => Some(include_str!("../stdlib/table.ject")),
-        _ => None,
-    }
+    EMBEDDED_STDLIB
+        .iter()
+        .find_map(|&(module, source)| (name == module).then_some(source))
+}
+
+pub fn embedded_stdlib_module_names() -> impl Iterator<Item = &'static str> {
+    EMBEDDED_STDLIB.iter().map(|&(name, _)| name)
 }
 
 /// JSON-friendly introspection for editors and CI drift checks.

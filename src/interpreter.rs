@@ -369,6 +369,11 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Package names already resolved for this session, without loading modules.
+    pub fn repl_package_names(&self) -> impl Iterator<Item = &str> {
+        self.package_modules.keys().map(String::as_str)
+    }
+
     /// Inspect live REPL bindings without evaluating expressions or calling user code.
     pub fn visit_repl_bindings(&self, visit: impl FnMut(&str, &Value)) {
         self.environment.visit_visible(visit);
