@@ -385,6 +385,17 @@ impl Interpreter {
     /// without every function body needing to change how it behaves when run as a
     /// script.
     pub fn interpret_repl(&mut self, statements: &[Stmt]) -> RuntimeResult<Option<Value>> {
+        self.interpret_repl_record(statements, &mut 0)
+    }
+
+    /// Keep a count of the statements that finished before a runtime failure.
+    /// The caller can keep lint state aligned without replaying side effects.
+    pub fn interpret_repl_record(
+        &mut self,
+        statements: &[Stmt],
+        completed: &mut usize,
+    ) -> RuntimeResult<Option<Value>> {
+        *completed = 0;
         let Some((last, rest)) = statements.split_last() else {
             return Ok(None);
         };
@@ -402,7 +413,7 @@ impl Interpreter {
                         message: "break/continue outside of loop".to_string(),
                     });
                 }
-                ControlFlow::None => {}
+                ControlFlow::None => *completed += 1,
             }
         }
 

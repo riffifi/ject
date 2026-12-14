@@ -429,8 +429,9 @@ fn evaluate(
     let mut candidate = linter
         .clone()
         .with_tokens_and_source(tokens, source.to_string());
-    if let Some(cwd) = cwd {
-        candidate = candidate.with_source_path(cwd.join(".ject-repl.ject"));
+    let source_path = cwd.map(|path| path.join(".ject-repl.ject"));
+    if let Some(path) = &source_path {
+        candidate = candidate.with_source_path(path.clone());
     }
     let (diagnostics, has_errors) = candidate.lint_repl(&statements);
     for diag in &diagnostics {
@@ -441,11 +442,31 @@ fn evaluate(
     if has_errors {
         return;
     }
-    match interpreter.interpret_repl(&statements) {
+    let mut completed = 0;
+    match interpreter.interpret_repl_record(&statements, &mut completed) {
         Ok(Some(result)) => println!("{}", preview(&result)),
         Ok(_) => {}
-        Err(error) if error.message == "Interrupted" => println!("\n^C"),
-        Err(error) => super::render_runtime(renderer, &error.message, None, source),
+        Err(error) => {
+            if error.message == "Interrupted" {
+                println!("\n^C");
+            } else {
+                super::render_runtime(renderer, &error.message, None, source);
+            }
+            // Keep definitions that actually ran, but never perform the execution
+            // again or remember signatures declared after the error.
+            let tokens = Lexer::new(source)
+                .tokenize_with_positions()
+                .into_iter()
+                .map(|token| (token.token, token.position))
+                .collect();
+            candidate = linter
+                .clone()
+                .with_tokens_and_source(tokens, source.to_string());
+            if let Some(path) = source_path {
+                candidate = candidate.with_source_path(path);
+            }
+            let _ = candidate.lint_repl(&statements[..completed]);
+        }
     }
     let mut live = HashSet::new();
     interpreter.visit_repl_bindings(|name, _| {
