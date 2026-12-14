@@ -7,10 +7,14 @@ use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
 use rustyline::history::DefaultHistory;
-use rustyline::validate::Validator;
-use rustyline::{CompletionType, Config, Context, Editor, Helper};
+use rustyline::validate::{ValidationContext, ValidationResult, Validator};
+use rustyline::{
+    Cmd, CompletionType, ConditionalEventHandler, Config, Context, Editor, Event, EventContext,
+    EventHandler, Helper, KeyCode, KeyEvent, Modifiers, RepeatCount,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -35,6 +39,8 @@ struct ReplHelper {
     bindings: BTreeMap<String, BindingInfo>,
     import_names: BTreeSet<String>,
     pending: String,
+    cell_mode: bool,
+    color: bool,
 }
 
 impl ReplHelper {
@@ -233,24 +239,119 @@ impl Hinter for ReplHelper {
     }
 }
 impl Highlighter for ReplHelper {
+    fn highlight<'h>(&self, line: &'h str, _pos: usize) -> Cow<'h, str> {
+        if self.color && line.len() <= 4096 {
+            return Cow::Owned(color_source(line));
+        }
+        Cow::Borrowed(line)
+    }
+
+    fn highlight_char(&self, line: &str, _pos: usize) -> bool {
+        self.color && line.len() <= 4096
+    }
+
     fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
-        if env::var_os("NO_COLOR").is_some() {
+        if !self.color {
             Cow::Borrowed(hint)
         } else {
             Cow::Owned(format!("\x1b[2m{hint}\x1b[0m"))
         }
     }
 }
-impl Validator for ReplHelper {}
+fn color_source(line: &str) -> String {
+    use crate::lexer::Token::*;
+    let offsets: Vec<_> = line
+        .char_indices()
+        .map(|(byte, _)| byte)
+        .chain(std::iter::once(line.len()))
+        .collect();
+    let mut lexer = Lexer::new(line);
+    let mut output = std::string::String::with_capacity(line.len());
+    let mut previous = 0;
+    loop {
+        let token = lexer.next_token();
+        if token.token == Eof {
+            break;
+        }
+        let start = offsets[token.position.position];
+        let end = offsets
+            .get(lexer.cursor_char_offset())
+            .copied()
+            .unwrap_or(line.len());
+        let color = match token.token {
+            String(_) | InterpolatedString(_) | UnterminatedString => "\x1b[32m",
+            Integer(_) | Float(_) | True | False | Nil => "\x1b[33m",
+            Fn | Lambda | End | Let | Const | If | Else | ElseIf | Then | While | For | Do | In
+            | Return | Throw | Break | Continue | Try | Catch | Import | Export | From | As
+            | Match | When | Struct | New | To => "\x1b[36m",
+            Invalid(_) | InvalidNumber(_) => "\x1b[31m",
+            UnterminatedComment => "\x1b[2m",
+            _ => "",
+        };
+        output.push_str(&line[previous..start]);
+        output.push_str(color);
+        output.push_str(&line[start..end]);
+        if !color.is_empty() {
+            output.push_str("\x1b[0m");
+        }
+        previous = end;
+    }
+    output.push_str(&line[previous..]);
+    output
+}
+
+impl Validator for ReplHelper {
+    fn validate(&self, context: &mut ValidationContext<'_>) -> rustyline::Result<ValidationResult> {
+        let input = context.input();
+        if self.cell_mode && input.len() <= 256 * 1024 && !input.trim_start().starts_with(':') {
+            let tokens = Lexer::new(input)
+                .tokenize_with_positions()
+                .into_iter()
+                .map(|token| (token.token, token.position))
+                .collect();
+            if matches!(Parser::new(tokens).parse_interactive(), Ok(None)) {
+                return Ok(ValidationResult::Incomplete);
+            }
+        }
+        Ok(ValidationResult::Valid(None))
+    }
+}
 impl Helper for ReplHelper {}
+
+struct IndentCell;
+
+impl ConditionalEventHandler for IndentCell {
+    fn handle(&self, _: &Event, _: RepeatCount, _: bool, ctx: &EventContext<'_>) -> Option<Cmd> {
+        let before = ctx.line().get(..ctx.pos())?;
+        let (prefix, indent) = before.rsplit_once('\n')?;
+        if !indent.chars().all(|c| c == ' ') {
+            return None;
+        }
+        let tokens = Lexer::new(prefix).tokenize_with_positions();
+        use crate::lexer::Token;
+        if tokens.iter().any(|token| {
+            matches!(
+                token.token,
+                Token::UnterminatedString | Token::UnterminatedComment
+            )
+        }) {
+            return None;
+        }
+        Some(Cmd::Insert(1, " ".repeat(4 - indent.len() % 4)))
+    }
+}
 
 type PositionedTokens = Vec<(crate::lexer::Token, crate::lexer::SourcePosition)>;
 
-pub(crate) fn run() {
+pub(crate) fn run(edit_cells: bool) {
+    let cell_mode = edit_cells && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     println!("Ject REPL - version {}", env!("CARGO_PKG_VERSION"));
     println!(
         "Tab completes, Up recalls history, :help lists commands. Ctrl+C cancels; Ctrl+D exits.\n"
     );
+    if cell_mode {
+        println!("Cell editing: use the arrow keys to revise earlier lines before submitting.\n");
+    }
     let cwd = env::current_dir().ok();
     if let Some(cwd) = &cwd {
         super::prepare_native_for_execution(cwd);
@@ -279,7 +380,24 @@ pub(crate) fn run() {
             return;
         }
     };
-    let mut helper = ReplHelper::default();
+    if cell_mode {
+        editor.bind_sequence(KeyEvent::ctrl('O'), Cmd::Newline);
+        editor.bind_sequence(KeyEvent(KeyCode::Enter, Modifiers::ALT), Cmd::Newline);
+        editor.bind_sequence(
+            KeyEvent(KeyCode::Tab, Modifiers::NONE),
+            EventHandler::Conditional(Box::new(IndentCell)),
+        );
+        #[cfg(windows)]
+        editor.bind_sequence(
+            KeyEvent::ctrl('I'),
+            EventHandler::Conditional(Box::new(IndentCell)),
+        );
+    }
+    let mut helper = ReplHelper {
+        cell_mode,
+        color: env::var_os("NO_COLOR").is_none(),
+        ..ReplHelper::default()
+    };
     helper.load_imports(&interpreter);
     editor.set_helper(Some(helper));
 
@@ -578,6 +696,42 @@ fn preview(value: &Value) -> String {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn colors_keep_unicode_source_and_comment_bytes_unchanged() {
+        let code = "let café = \"🫖\" # trailing 41";
+        assert_eq!(
+            color_source(code),
+            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m # trailing 41"
+        );
+    }
+
+    #[test]
+    fn colorizing_partial_input_does_not_change_any_source_bytes() {
+        for source in [
+            r#"import {PI, sin} from "math""#,
+            "#* unfinished",
+            "fn naïve(🫖)\nend",
+            r#"let a = "escaped \" quote\n""#,
+            "point.x + [1, 2][0]",
+            "# comment\r\n42",
+            "let x = @",
+            r#""""""#,
+        ] {
+            for (end, _) in source
+                .char_indices()
+                .chain(std::iter::once((source.len(), ' ')))
+            {
+                let prefix = &source[..end];
+                let visible = [
+                    "\x1b[0m", "\x1b[2m", "\x1b[31m", "\x1b[32m", "\x1b[33m", "\x1b[36m",
+                ]
+                .into_iter()
+                .fold(color_source(prefix), |s, ansi| s.replace(ansi, ""));
+                assert_eq!(visible, prefix);
+            }
+        }
+    }
 
     #[test]
     fn previews_quote_control_characters_and_bound_cycles() {

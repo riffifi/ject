@@ -26,7 +26,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
 
     if args.is_empty() {
-        repl::run();
+        repl::run(false);
         return;
     }
 
@@ -42,7 +42,21 @@ fn main() {
             println!("{}", stdlib::introspect_native_kernel_json());
         }
         "lsp" => lsp::run(),
-        "repl" => repl::run(),
+        "repl" => match args.get(1..).unwrap_or_default() {
+            [] => repl::run(false),
+            [flag] if flag == "--cell" => repl::run(true),
+            [flag] if flag == "--help" || flag == "-h" => {
+                println!("Usage: ject repl [--cell]\n  --cell  Edit an entire multiline submission before running it");
+            }
+            _ => {
+                emit_cli_error(
+                    "E4001",
+                    "invalid REPL arguments",
+                    Some("run ject repl --help"),
+                );
+                std::process::exit(2);
+            }
+        },
         "bootstrap" => bootstrap_cli::run(&args[1..]),
         "run-artifact" => run_module_artifact(&args[1..]),
         "tree" => print_module_tree(&current_project_or_exit()),
@@ -352,7 +366,7 @@ fn print_help() {
 Ject language interpreter
 
 USAGE:
-    ject, ject repl           Start REPL
+    ject, ject repl [--cell]  Start REPL
     ject <file.ject> [args...]  Run a script with application arguments
     ject new <name> [--lib|--native]  Create a package
     ject init [--lib|--native]        Create a package in the current directory

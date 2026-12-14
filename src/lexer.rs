@@ -488,6 +488,11 @@ impl Lexer {
         }
     }
 
+    /// Unicode scalar offset just after the most recently consumed input.
+    pub fn cursor_char_offset(&self) -> usize {
+        self.position
+    }
+
     /// True after lexing a prefix whose cursor is inside a line comment.
     pub fn ends_in_line_comment(&self) -> bool {
         self.ends_in_line_comment
