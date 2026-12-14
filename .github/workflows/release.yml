@@ -25,6 +25,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   binaries:
     strategy:
@@ -34,7 +38,7 @@ jobs:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: macos-15-intel, target: x86_64-apple-darwin }
-          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-26, target: aarch64-apple-darwin }
           - { os: windows-2025, target: x86_64-pc-windows-msvc, suffix: .exe }
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc, suffix: .exe }
     runs-on: ${{ matrix.os }}
@@ -43,6 +47,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Preserve the Apple Silicon deployment floor
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=11.0' >> "$GITHUB_ENV"
       - name: Test optimized runtime
         run: cargo test --release --locked --workspace --all-targets --target ${{ matrix.target }}
       - name: Build release
@@ -59,6 +67,14 @@ jobs:
           mkdir dist
           asset="ject-$TARGET$SUFFIX"
           cp "target/$TARGET/release/ject$SUFFIX" "dist/$asset"
+          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+            [[ "$(uname -m)" == arm64 ]]
+            minimum=$(xcrun vtool -show-build "dist/$asset" | awk '$1 == "minos" {print $2; exit}')
+            [[ "$minimum" =~ ^11\.0(\.0)?$ ]] || {
+              echo "Expected the same Apple Silicon deployment floor as 1.0.0, found: $minimum" >&2
+              exit 1
+            }
+          fi
           version=$("dist/$asset" --version)
           expected_tag=""
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
