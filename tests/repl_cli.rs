@@ -82,3 +82,39 @@ fn inspection_resolves_live_members_without_evaluating_expressions() {
     assert!(err.contains("Use a binding or member name"), "{err}");
     assert!(err.contains("No binding or member matches"), "{err}");
 }
+
+#[test]
+fn inspect_lists_typed_members_and_accepts_literal_selectors_only() {
+    let (out, err) = repl(concat!(
+        "let rows = [{name: \"Ada\", score: 42}]\n",
+        "let info = {\"a.b\": rows}\n",
+        ":inspect rows[0].name\n",
+        ":type info[\"a.b\"][0].score\n",
+        ":members rows[0]\n",
+        ":members rows\n",
+        ":bindings ro\n",
+        ":inspect rows[1]\n",
+        ":inspect rows[0+0]\n",
+        ":inspect info[\"missing\"]\n",
+    ));
+    assert!(out.contains("rows[0].name: string = \"Ada\""), "{out}");
+    assert!(out.contains("info[\"a.b\"][0].score: integer"), "{out}");
+    assert!(
+        out.contains("  \"name\": string\n  \"score\": integer"),
+        "{out}"
+    );
+    assert!(out.contains("  [0]: dictionary"), "{out}");
+    assert!(
+        out.contains("rows: array") && !out.contains("info: dictionary"),
+        "{out}"
+    );
+    assert!(
+        err.contains("No binding or member matches \"rows[1]\""),
+        "{err}"
+    );
+    assert!(err.contains("Use a binding or member name"), "{err}");
+    assert!(
+        err.contains("No binding or member matches \"info["),
+        "{err}"
+    );
+}
