@@ -4,7 +4,7 @@ Ject is a small, dynamically typed language for scripts, applications, and libra
 It pairs readable, expression-friendly syntax with one tool for running code, checking
 projects, testing packages, managing dependencies, and building optional Rust extensions.
 
-The current language version is **1.0.0**.
+The current language version is **1.0.1**.
 
 ```ject
 const greeting = "Hello"
@@ -43,9 +43,11 @@ ject --version
 
 Use `jectup update` to upgrade, `jectup update v1.0.0` to select a published
 version, and `jectup uninstall` to remove the installation. The installer
-supports x64 and ARM64 on Linux and macOS.
+supports x64 and ARM64 on glibc-based Linux and on macOS.
 
-On x64 Windows, run these commands in PowerShell:
+On Windows, run these commands in PowerShell. The installer uses a native
+x64 or ARM64 executable when that architecture is available for the
+selected release (v1.0.0 ships Windows x64 only):
 
 ```powershell
 Invoke-WebRequest https://github.com/riffifi/ject/releases/latest/download/install.ps1 -OutFile install.ps1
