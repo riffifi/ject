@@ -1,0 +1,45 @@
+name: Debian package prototype
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packaging/**
+      - .github/workflows/debian.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: debian-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debian:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: amd64
+          - os: ubuntu-22.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify the source runtime
+        run: |
+          cargo test --release --workspace --all-targets --locked
+          cargo build --release --bin ject --locked
+      - name: Build the native Debian package
+        run: |
+          test "$(dpkg --print-architecture)" = '${{ matrix.arch }}'
+          sh packaging/build-deb.sh target/release/ject dist
+      - name: Install, use and purge the package
+        run: bash packaging/test-deb.sh dist/ject_*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ject-deb-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
