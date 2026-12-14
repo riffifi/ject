@@ -2,6 +2,15 @@ name: Ject release
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release from master after all platform tests pass
+        type: boolean
+        default: false
+      release_tag:
+        description: New tag matching Cargo.toml (for example v1.0.1); required to publish
+        type: string
+        default: ''
   pull_request:
     paths:
       - install.sh
@@ -16,6 +25,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   binaries:
     strategy:
@@ -25,7 +38,7 @@ jobs:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: macos-15-intel, target: x86_64-apple-darwin }
-          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-26, target: aarch64-apple-darwin }
           - { os: windows-2025, target: x86_64-pc-windows-msvc, suffix: .exe }
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc, suffix: .exe }
     runs-on: ${{ matrix.os }}
@@ -34,6 +47,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Preserve the Apple Silicon deployment floor
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=11.0' >> "$GITHUB_ENV"
       - name: Test optimized runtime
         run: cargo test --release --locked --workspace --all-targets --target ${{ matrix.target }}
       - name: Build release
@@ -43,14 +60,34 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           SUFFIX: ${{ matrix.suffix }}
+          REQUEST_PUBLISH: ${{ inputs.publish || false }}
+          REQUEST_TAG: ${{ inputs.release_tag || '' }}
         run: |
           set -euo pipefail
           mkdir dist
           asset="ject-$TARGET$SUFFIX"
           cp "target/$TARGET/release/ject$SUFFIX" "dist/$asset"
+          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+            [[ "$(uname -m)" == arm64 ]]
+            minimum=$(xcrun vtool -show-build "dist/$asset" | awk '$1 == "minos" {print $2; exit}')
+            [[ "$minimum" =~ ^11\.0(\.0)?$ ]] || {
+              echo "Expected the same Apple Silicon deployment floor as 1.0.0, found: $minimum" >&2
+              exit 1
+            }
+          fi
           version=$("dist/$asset" --version)
-          if [[ "$GITHUB_REF_TYPE" == tag && "$version" != "ject ${GITHUB_REF_NAME#v}" ]]; then
-            echo "Release tag $GITHUB_REF_NAME does not match $version" >&2
+          expected_tag=""
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            expected_tag="$GITHUB_REF_NAME"
+          elif [[ "$REQUEST_PUBLISH" == true ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/master || ! "$REQUEST_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo 'To publish, select master and enter a valid new release tag.' >&2
+              exit 1
+            fi
+            expected_tag="$REQUEST_TAG"
+          fi
+          if [[ -n "$expected_tag" && "$version" != "ject ${expected_tag#v}" ]]; then
+            echo "Release tag $expected_tag does not match $version" >&2
             exit 1
           fi
           if command -v sha256sum >/dev/null 2>&1; then
@@ -63,6 +100,9 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: sh scripts/test-install.sh "dist/ject-${{ matrix.target }}"
+      - name: Verify the interactive REPL using the generated binary
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: python3 scripts/test-repl-pty.py "dist/ject-${{ matrix.target }}"
       - name: Verify performance budgets
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: node scripts/check-performance.mjs "dist/ject-${{ matrix.target }}"
@@ -77,7 +117,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master')
     needs: binaries
     permissions:
       contents: write
@@ -91,11 +133,19 @@ jobs:
       - name: Publish tested binaries
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUEST_TAG: ${{ inputs.release_tag || '' }}
         run: |
           set -euo pipefail
-          flags=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+          tag="$GITHUB_REF_NAME"
+          flags=(--verify-tag)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="$REQUEST_TAG"
+            # Creating the ref is atomic: an existing tag causes a failure
+            # rather than attaching the tested assets to a different commit.
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          if [[ "$tag" == *-* ]]; then
             flags+=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${flags[@]}" \
-            install.sh install.ps1 dist/*
+          gh release create "$tag" --generate-notes "${flags[@]}" install.sh install.ps1 dist/*

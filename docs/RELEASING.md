@@ -35,6 +35,11 @@ release notes. Push a tag matching the executable's version, such as
 and SHA-256 files only after all platform jobs pass. Tags with a prerelease
 suffix are published as prereleases. Users can install them by tag.
 
+To create the tag only after testing, run the **Ject release** workflow
+from `master`, enable **Publish a release from master**, and enter the new
+tag. The job checks the requested version against the executable, refuses
+existing tags, and publishes from the tested commit.
+
 Check the published release from a clean shell by downloading and
 running the installer in the [installation guide](../README.md#install-ject).
 Run `ject --version`, `ject new smoke-test`, and `ject run` in the new

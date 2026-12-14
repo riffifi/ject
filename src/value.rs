@@ -357,6 +357,17 @@ impl Environment {
         None
     }
 
+    pub(crate) fn visit_visible(&self, mut visit: impl FnMut(&str, &Value)) {
+        let mut seen = std::collections::HashSet::new();
+        for scope in self.scopes.iter().rev() {
+            for (name, binding) in scope.borrow().iter() {
+                if seen.insert(name.clone()) {
+                    visit(name, &binding.value);
+                }
+            }
+        }
+    }
+
     pub fn set(&mut self, name: &str, value: Value) -> bool {
         for scope in self.scopes.iter().rev() {
             let mutable = scope.borrow().get(name).map(|binding| binding.mutable);

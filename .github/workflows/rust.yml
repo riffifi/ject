@@ -39,6 +39,8 @@ jobs:
         run: |
           cargo build --release --bin ject --locked
           node scripts/check-performance.mjs target/release/ject
+      - name: Smoke-test the interactive REPL in a real terminal
+        run: python3 scripts/test-repl-pty.py target/release/ject
 
   test:
     name: ${{ matrix.os }} / Rust ${{ matrix.rust }}

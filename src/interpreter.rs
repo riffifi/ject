@@ -369,12 +369,33 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Package names already resolved for this session, without loading modules.
+    pub fn repl_package_names(&self) -> impl Iterator<Item = &str> {
+        self.package_modules.keys().map(String::as_str)
+    }
+
+    /// Inspect live REPL bindings without evaluating expressions or calling user code.
+    pub fn visit_repl_bindings(&self, visit: impl FnMut(&str, &Value)) {
+        self.environment.visit_visible(visit);
+    }
+
     /// Same as `interpret`, but if the final statement is a bare expression (not an
     /// assignment, a `print`, etc.), its value is returned instead of being silently
     /// discarded -- this is what lets a REPL echo `2 + 2` -> `4` the way Python's does,
     /// without every function body needing to change how it behaves when run as a
     /// script.
     pub fn interpret_repl(&mut self, statements: &[Stmt]) -> RuntimeResult<Option<Value>> {
+        self.interpret_repl_record(statements, &mut 0)
+    }
+
+    /// Keep a count of the statements that finished before a runtime failure.
+    /// The caller can keep lint state aligned without replaying side effects.
+    pub fn interpret_repl_record(
+        &mut self,
+        statements: &[Stmt],
+        completed: &mut usize,
+    ) -> RuntimeResult<Option<Value>> {
+        *completed = 0;
         let Some((last, rest)) = statements.split_last() else {
             return Ok(None);
         };
@@ -392,7 +413,7 @@ impl Interpreter {
                         message: "break/continue outside of loop".to_string(),
                     });
                 }
-                ControlFlow::None => {}
+                ControlFlow::None => *completed += 1,
             }
         }
 

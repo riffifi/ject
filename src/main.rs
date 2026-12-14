@@ -1,5 +1,6 @@
 mod bootstrap_cli;
 mod lsp;
+mod repl;
 
 use diagnostic::{parse_diagnostic, runtime_diagnostic, DiagnosticRenderer};
 use interpreter::Interpreter;
@@ -9,8 +10,6 @@ use ject::{
 };
 use lexer::Lexer;
 use parser::Parser;
-use rustyline::error::ReadlineError;
-use rustyline::DefaultEditor;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -27,7 +26,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
 
     if args.is_empty() {
-        run_repl();
+        repl::run();
         return;
     }
 
@@ -43,6 +42,7 @@ fn main() {
             println!("{}", stdlib::introspect_native_kernel_json());
         }
         "lsp" => lsp::run(),
+        "repl" => repl::run(),
         "bootstrap" => bootstrap_cli::run(&args[1..]),
         "run-artifact" => run_module_artifact(&args[1..]),
         "tree" => print_module_tree(&current_project_or_exit()),
@@ -352,7 +352,7 @@ fn print_help() {
 Ject language interpreter
 
 USAGE:
-    ject                      Start REPL
+    ject, ject repl           Start REPL
     ject <file.ject> [args...]  Run a script with application arguments
     ject new <name> [--lib|--native]  Create a package
     ject init [--lib|--native]        Create a package in the current directory
@@ -1163,228 +1163,6 @@ fn prepare_native_for_execution(path: &Path) {
     }
 }
 
-/// Heuristically decides whether `source` looks like an incomplete statement/block
-/// that should keep accumulating more input lines, rather than a genuine syntax
-/// error to show immediately. Used by the REPL to support multi-line input the way
-/// Python's REPL does -- typing `fn foo(x)` and pressing enter waits for a matching
-/// `end` instead of erroring immediately.
-fn input_seems_incomplete(source: &str) -> bool {
-    let mut lexer = Lexer::new(source);
-    let tokens: Vec<lexer::Token> = lexer
-        .tokenize_with_positions()
-        .into_iter()
-        .map(|lt| lt.token)
-        .collect();
-
-    let mut paren_depth: i32 = 0;
-    let mut bracket_depth: i32 = 0;
-    let mut brace_depth: i32 = 0;
-    let mut block_depth: i32 = 0;
-
-    let mut i = 0;
-    while i < tokens.len() {
-        match &tokens[i] {
-            lexer::Token::LeftParen => paren_depth += 1,
-            lexer::Token::RightParen => paren_depth -= 1,
-            lexer::Token::LeftBracket => bracket_depth += 1,
-            lexer::Token::RightBracket => bracket_depth -= 1,
-            lexer::Token::LeftBrace | lexer::Token::LeftBracePipe => brace_depth += 1,
-            lexer::Token::RightBrace | lexer::Token::RightPipeBrace => brace_depth -= 1,
-            lexer::Token::If
-            | lexer::Token::While
-            | lexer::Token::For
-            | lexer::Token::Try
-            | lexer::Token::Match => {
-                block_depth += 1;
-            }
-            lexer::Token::Fn => {
-                // `fn(...) -> expr` / `fn name(...) -> expr` need no matching `end`;
-                // `fn(...) ... end` / `fn name(...) ... end` do. Scan ahead past this
-                // header (skipping the optional name and the parameter list) to see
-                // which form it is.
-                let mut j = i + 1;
-                let mut header_paren_depth = 0i32;
-                let mut seen_paren = false;
-                let mut incomplete_header = false;
-                loop {
-                    if j >= tokens.len() {
-                        incomplete_header = true;
-                        break;
-                    }
-                    match &tokens[j] {
-                        lexer::Token::LeftParen => {
-                            header_paren_depth += 1;
-                            seen_paren = true;
-                        }
-                        lexer::Token::RightParen => {
-                            header_paren_depth -= 1;
-                            if seen_paren && header_paren_depth <= 0 {
-                                j += 1;
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    j += 1;
-                }
-                if incomplete_header {
-                    return true;
-                }
-                if tokens.get(j) != Some(&lexer::Token::Arrow) {
-                    block_depth += 1;
-                }
-                i = j;
-                continue;
-            }
-            lexer::Token::End => {
-                block_depth -= 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
-    if paren_depth > 0 || bracket_depth > 0 || brace_depth > 0 || block_depth > 0 {
-        return true;
-    }
-
-    // A trailing token that clearly expects something to follow it (e.g. `let x =`,
-    // `1 +`, a dangling `,`) means there's more coming even though nothing's unbalanced.
-    let last_meaningful = tokens
-        .iter()
-        .rev()
-        .find(|t| !matches!(t, lexer::Token::Newline | lexer::Token::Eof));
-    if let Some(t) = last_meaningful {
-        use lexer::Token::*;
-        if matches!(
-            t,
-            Plus | Minus
-                | Star
-                | Slash
-                | Percent
-                | Equal
-                | EqualEqual
-                | BangEqual
-                | Less
-                | Greater
-                | LessEqual
-                | GreaterEqual
-                | And
-                | Or
-                | Comma
-                | Arrow
-                | Dot
-                | DotDot
-                | Let
-                | Import
-                | From
-                | As
-                | Colon
-        ) {
-            return true;
-        }
-    }
-
-    false
-}
-
-fn run_repl() {
-    println!("Ject REPL - version {}", env!("CARGO_PKG_VERSION"));
-    println!("Use arrow keys to access history");
-    println!("Ctrl+C cancels the current line, or interrupts a running script; Ctrl+D exits");
-    println!("'exit' to, well, exit\n");
-
-    let mut interpreter = Interpreter::new();
-    // A REPL started inside a package has the same dependency and native-module
-    // context as `ject run`. Without this, manifest imports incorrectly fell
-    // through to stdlib lookup.
-    if let Ok(cwd) = env::current_dir() {
-        prepare_native_for_execution(&cwd);
-        interpreter.set_script_dir(cwd);
-    }
-    let mut linter = linter::Linter::new(); // Persistent linter for REPL
-    let mut rl = DefaultEditor::new().expect("Failed to create readline editor");
-
-    // Try to load history from file
-    let _ = rl.load_history(".ject_history");
-
-    // Shared with a Ctrl+C handler below: lets a running script (e.g. an infinite
-    // `while true do ... end`) be interrupted cleanly instead of only being able to
-    // cancel line input that hasn't been submitted yet. If installing the handler
-    // fails for any reason, the REPL still works exactly as before -- Ctrl+C just
-    // won't be able to interrupt a script already running.
-    let interrupt_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    interpreter.set_interrupt_flag(interrupt_flag.clone());
-    {
-        let flag = interrupt_flag.clone();
-        let _ = ctrlc::set_handler(move || {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-    }
-
-    // Accumulates lines while input looks incomplete (an unclosed `fn ... end`, an
-    // open paren, a trailing `+`, etc.) -- mirrors Python's REPL waiting for more
-    // input instead of erroring on the first line of a multi-line statement.
-    let mut buffer = String::new();
-
-    loop {
-        let prompt = if buffer.is_empty() { ">> " } else { ".. " };
-        match rl.readline(prompt) {
-            Ok(line) => {
-                if buffer.is_empty() {
-                    let trimmed = line.trim();
-                    if trimmed == "exit" {
-                        println!("Goodbye!");
-                        break;
-                    }
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                }
-
-                if !buffer.is_empty() {
-                    buffer.push('\n');
-                }
-                buffer.push_str(&line);
-
-                // An empty line while continuing a multi-line block means "run what
-                // I've got" -- try executing even if the heuristic below would
-                // otherwise still want more (it can't always tell an
-                // intentionally-abandoned block from a genuinely unfinished one).
-                if !line.trim().is_empty() && input_seems_incomplete(&buffer) {
-                    continue;
-                }
-
-                let _ = rl.add_history_entry(buffer.trim());
-                interrupt_flag.store(false, std::sync::atomic::Ordering::Relaxed);
-                execute_source_repl(&buffer, &mut interpreter, &mut linter);
-                interrupt_flag.store(false, std::sync::atomic::Ordering::Relaxed);
-                buffer.clear();
-            }
-            Err(ReadlineError::Interrupted) => {
-                println!("\n^C");
-                buffer.clear(); // Cancel whatever multi-line input was being composed too.
-                continue;
-            }
-            Err(ReadlineError::Eof) => {
-                println!("\n^D");
-                break;
-            }
-            Err(err) => {
-                emit_cli_error(
-                    "E4006",
-                    format!("REPL input failed: {err}"),
-                    Some("restart the REPL; remove .ject_history if the history file is corrupt"),
-                );
-                break;
-            }
-        }
-    }
-
-    // Save history to file
-    let _ = rl.save_history(".ject_history");
-}
-
 fn execute_source(
     source: &str,
     interpreter: &mut Interpreter,
@@ -1453,64 +1231,6 @@ fn execute_source(
             renderer.render(&parse_diagnostic, filename.as_deref(), Some(source));
 
             false
-        }
-    }
-}
-
-fn execute_source_repl(source: &str, interpreter: &mut Interpreter, linter: &mut linter::Linter) {
-    let mut lexer = Lexer::new(source);
-    let located_tokens = lexer.tokenize_with_positions();
-    let positioned_tokens: Vec<(lexer::Token, lexer::SourcePosition)> = located_tokens
-        .into_iter()
-        .map(|lt| (lt.token, lt.position))
-        .collect();
-
-    // Clone positioned tokens for linter before parser consumes them
-    let positioned_tokens_for_linter = positioned_tokens.clone();
-    let mut parser = Parser::new(positioned_tokens);
-
-    match parser.parse() {
-        Ok(statements) => {
-            // Use REPL-aware linter that maintains state
-            *linter = linter
-                .clone()
-                .with_tokens_and_source(positioned_tokens_for_linter, source.to_string());
-            let (diagnostics, has_errors) = linter.lint_repl(&statements);
-
-            // Create diagnostic renderer for beautiful output
-            let renderer = DiagnosticRenderer::new();
-
-            // In REPL mode, only show errors (not warnings) to reduce noise
-            // Warnings are still collected but not displayed unless verbose mode
-            for diagnostic in &diagnostics {
-                if diagnostic.level == crate::diagnostic::DiagnosticLevel::Error {
-                    renderer.render(diagnostic, None, Some(source));
-                }
-            }
-
-            // Only run interpreter if no errors were found
-            if !has_errors {
-                match interpreter.interpret_repl(&statements) {
-                    Ok(Some(result)) if !matches!(result, value::Value::Nil) => {
-                        println!("{}", result.display());
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.message == "Interrupted" => {
-                        println!("\n^C");
-                    }
-                    Err(error) => {
-                        let renderer = DiagnosticRenderer::new();
-                        render_runtime(&renderer, &error.message, None, source);
-                    }
-                }
-            }
-        }
-        Err(error) => {
-            // Create diagnostic renderer for parse errors
-            let renderer = DiagnosticRenderer::new();
-            let parse_diagnostic = parse_diagnostic(&error.message, error.line, error.column);
-
-            renderer.render(&parse_diagnostic, None, Some(source));
         }
     }
 }

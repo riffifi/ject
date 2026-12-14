@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.0.1
+
+- Reworked the REPL around the Ject parser. Blank lines and grouped expressions
+  no longer end unfinished input, and rejected declarations do not leak into
+  later commands.
+- Added live completion for bindings, module exports, object fields, embedded
+  modules, and installed dependencies, with inline suggestions and Unicode
+  support.
+- Added `ject repl`, inspection and reset commands, bounded value previews,
+  and opt-out history. Added real terminal tests for editing and interrupts.
+- Added native Windows ARM64 downloads and PowerShell architecture selection,
+  and expanded installer tests to run an installed Ject project.
+
 ## 1.0.0
 
 - Added checksummed prebuilt downloads and installer management for Linux,

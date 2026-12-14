@@ -1,0 +1,75 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn repl(source: &str) -> (String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ject"))
+        .arg("repl")
+        .env("JECT_REPL_HISTORY", "")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    (
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .replace("\r\n", "\n"),
+    )
+}
+
+#[test]
+fn multiline_is_parser_driven_and_definitions_are_persistent() {
+    let (out, err) = repl("fn inc(x)\n\n# blank lines are legal\nreturn x+1\nend\ninc(41)\n1 +\n2\n(\n40+2\n)\n:type inc\nexit\n");
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(out.matches("42\n").count(), 2, "{out}");
+    assert!(out.contains("3\n"), "{out}");
+    assert!(out.contains("inc: function"), "{out}");
+}
+
+#[test]
+fn rejected_definitions_do_not_leak_into_lint_state() {
+    let (out, err) =
+        repl("let live = 42\nlet ghost = undefined_input\nghost\n:type ghost\nlive\n:reset\nlive\nexit\n");
+    for name in ["undefined_input", "ghost", "live"] {
+        assert!(
+            err.contains(&format!("undefined variable `{name}`")),
+            "{err}"
+        );
+    }
+    assert!(err.contains("No binding named \"ghost\""), "{err}");
+    assert!(
+        out.contains("42\n") && out.contains("Session reset."),
+        "{out}"
+    );
+}
+
+#[test]
+fn malformed_input_is_reported_without_consuming_the_next_command() {
+    let (out, err) = repl("let =\n42\n@\n43\nexit\n");
+    assert!(out.contains("42\n") && out.contains("43\n"), "{out}");
+    assert!(
+        err.contains("Expected identifier") && err.contains("Unexpected character"),
+        "{err}"
+    );
+}
+
+#[test]
+fn runtime_error_preserves_prior_bindings_without_remembering_unreached_signatures() {
+    let (out, err) = repl("fn f(x) return x end\nlet kept = 42; throw \"stop\"; fn f(x,y) return x end\nf(kept)\nexit\n");
+    assert!(
+        err.contains("Uncaught error") && !err.contains("missing required argument"),
+        "{err}"
+    );
+    assert!(out.contains("42\n"), "{out}");
+}
