@@ -57,10 +57,15 @@ $alreadyOnPath = @([Environment]::GetEnvironmentVariable('Path', 'User') -split 
     Where-Object { $_ -and $_.TrimEnd('\') -eq $BinDir.TrimEnd('\') }).Count -gt 0
 if (!$NoPath -and !$alreadyOnPath) { $ownsPath = $true }
 
-if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
-    throw 'Prebuilt Windows releases currently require x64 Windows.'
+# Select by host OS, not the PowerShell process. On an emulated shell,
+# Windows also exposes the native architecture through PROCESSOR_ARCHITEW6432.
+$architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+if ($env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { $architecture = 'Arm64' }
+$asset = switch ($architecture) {
+    'X64' { 'ject-x86_64-pc-windows-msvc.exe' }
+    'Arm64' { 'ject-aarch64-pc-windows-msvc.exe' }
+    default { throw "No prebuilt release for Windows $architecture." }
 }
-$asset = 'ject-x86_64-pc-windows-msvc.exe'
 $release = if ($Version -eq 'latest') {
     'https://github.com/riffifi/ject/releases/latest/download'
 } else {
