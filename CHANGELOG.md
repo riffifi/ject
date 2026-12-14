@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.0.2
+
+- Add an optional editable REPL cell. Revise earlier lines, indent with Tab,
+  insert lines before submitting, and discard the draft with Ctrl+C.
+- Add terminal syntax colors with `NO_COLOR` support.
+- Navigate live bindings without evaluating expressions: complete nested
+  fields and array entries, list member types with `:members`, and inspect
+  literal dictionary keys or array indices. Filter globals with `:bindings PREFIX`.
+- Exercise the editor and live inspection through a real terminal and
+  preserve the original prompt behavior for editor clients and piped input.
+
 ## 1.0.1
 
 - Reworked the REPL around the Ject parser. Blank lines and grouped expressions
