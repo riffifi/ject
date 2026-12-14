@@ -82,10 +82,34 @@ class Session:
 
 def main(executable):
     with tempfile.TemporaryDirectory(prefix="Ject REPL ") as root:
+        project = Path(root)
+        package = project / "answer-library"
+        package.mkdir()
+        (project / "Ject.toml").write_text(
+            '[package]\nname = "repl_test"\nversion = "0.1.0"\nentry = "main.ject"\n'
+            '[dependencies]\nanswer = { path = "answer-library" }\n',
+            encoding="utf-8",
+        )
+        (project / "main.ject").write_text("", encoding="utf-8")
+        (package / "Ject.toml").write_text(
+            '[package]\nname = "answer"\nversion = "0.1.0"\nentry = "lib.ject"\n',
+            encoding="utf-8",
+        )
+        (package / "lib.ject").write_text("export const value = 42\n", encoding="utf-8")
         with Session(executable, root) as repl:
             repl.send("let récital = 41\r")
             repl.prompt()
             repl.send("réc\t + 1\r")
+            repl.result(42)
+            repl.send("réc\x1b[C + 1\r")
+            repl.result(42)
+            repl.send('import "ma\t as m\r')
+            repl.prompt()
+            repl.send("m.gcd(84, 42)\r")
+            repl.result(42)
+            repl.send('import {value} from "ans\t\r')
+            repl.prompt()
+            repl.send("value\r")
             repl.result(42)
             repl.send("let point = {latitude:42}\r")
             repl.prompt()
@@ -121,7 +145,7 @@ def main(executable):
             repl.send("\x1b[A\r")
             repl.result(42)
             repl.finish()
-    print("REPL PTY: Unicode completion, member completion, multiline, both Ctrl+C modes, inspection, EOF, and history passed.")
+    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, and history passed.")
 
 
 if __name__ == "__main__":
