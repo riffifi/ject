@@ -21,10 +21,11 @@ node scripts/check-performance.mjs target/release/ject
 ```
 
 The GitHub release workflow also builds and tests Linux and macOS
-executables for x64 and ARM64, plus x64 Windows. It installs from the
+executables for x64 and ARM64, plus native x64 and ARM64 Windows. It installs from the
 actual generated binary and exercises update, uninstall, and checksum
 rejection on each runner. Run the workflow manually for an unpublished
-candidate.
+candidate. Use a new version/tag for changes to a published build; do not
+replace the previous tag or its assets.
 
 ## Publish
 
