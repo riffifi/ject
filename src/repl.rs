@@ -21,13 +21,20 @@ use std::sync::{
     Arc,
 };
 
+#[path = "repl_journal.rs"]
+mod journal;
+use journal::{Journal, SavedSession, MAX_CELL_BYTES};
+
 const COMMANDS: &[&str] = &[
     ":bindings",
     ":help",
     ":inspect",
     ":members",
     ":quit",
+    ":record",
     ":reset",
+    ":restore",
+    ":stop",
     ":type",
 ];
 const KEYWORDS: &[&str] = &[
@@ -499,6 +506,8 @@ pub(crate) fn run(edit_cells: bool) {
 
     let renderer = diagnostic::DiagnosticRenderer::new();
     let mut buffer = String::new();
+    let mut journal: Option<Journal> = None;
+    let mut session_started = false;
     loop {
         let helper = editor.helper_mut().expect("installed REPL helper");
         helper.pending.clone_from(&buffer);
@@ -516,20 +525,62 @@ pub(crate) fn run(edit_cells: bool) {
                         continue;
                     }
                     if trimmed.starts_with(':') {
-                        if trimmed == ":reset" {
-                            interpreter = new_interpreter();
-                            linter = Linter::new();
-                            editor
-                                .helper_mut()
-                                .expect("installed REPL helper")
-                                .load_imports(&interpreter);
-                            println!("Session reset.");
-                        } else {
-                            command(
+                        let (verb, arg) = trimmed
+                            .split_once(char::is_whitespace)
+                            .map_or((trimmed, ""), |(verb, rest)| (verb, rest.trim()));
+                        match (verb, arg) {
+                            (":reset", "") => {
+                                interpreter = new_interpreter();
+                                linter = Linter::new();
+                                editor
+                                    .helper_mut()
+                                    .expect("installed REPL helper")
+                                    .load_imports(&interpreter);
+                                journal = None;
+                                session_started = false;
+                                println!("Session reset.");
+                            }
+                            (":stop", "") => match journal.take() {
+                                Some(journal) => println!(
+                                    "Recording stopped ({} completed cells).",
+                                    journal.count()
+                                ),
+                                None => println!("No session journal is recording."),
+                            },
+                            (":record" | ":restore", _) if session_started || journal.is_some() => {
+                                eprintln!("Start a fresh REPL or use :reset before {verb}; the current session was not changed.");
+                            }
+                            (":record", _) => match journal_path(arg).and_then(|path| {
+                                Journal::create(&path).map_err(|error| error.to_string())
+                            }) {
+                                Ok(new) => {
+                                    journal = Some(new);
+                                    println!("Recording completed cells. Use :stop to finish.");
+                                }
+                                Err(error) => eprintln!("Cannot record session: {error}"),
+                            },
+                            (":restore", _) => match journal_path(arg).and_then(|path| {
+                                SavedSession::read(&path).map_err(|error| error.to_string())
+                            }) {
+                                Ok(saved) => {
+                                    interrupt.store(false, Ordering::Relaxed);
+                                    session_started = restore_session(
+                                        saved,
+                                        &mut interpreter,
+                                        &mut linter,
+                                        cwd.as_deref(),
+                                        &renderer,
+                                        &interrupt,
+                                    );
+                                    interrupt.store(false, Ordering::Relaxed);
+                                }
+                                Err(error) => eprintln!("Cannot restore session: {error}"),
+                            },
+                            _ => command(
                                 trimmed,
                                 &editor.helper().expect("installed REPL helper").bindings,
                                 &interpreter,
-                            );
+                            ),
                         }
                         continue;
                     }
@@ -537,7 +588,7 @@ pub(crate) fn run(edit_cells: bool) {
                     buffer.push('\n');
                 }
                 buffer.push_str(&line);
-                if buffer.len() > 256 * 1024 {
+                if buffer.len() > MAX_CELL_BYTES {
                     eprintln!("REPL input exceeds 256 KiB; run it from a file instead.");
                     buffer.clear();
                     continue;
@@ -550,9 +601,13 @@ pub(crate) fn run(edit_cells: bool) {
                 match Parser::new(tokens.clone()).parse_interactive() {
                     Ok(None) => continue,
                     Ok(Some(statements)) => {
+                        if statements.is_empty() {
+                            buffer.clear();
+                            continue;
+                        }
                         let _ = editor.add_history_entry(&buffer);
                         interrupt.store(false, Ordering::Relaxed);
-                        evaluate(
+                        let outcome = evaluate(
                             &buffer,
                             statements,
                             tokens,
@@ -562,6 +617,24 @@ pub(crate) fn run(edit_cells: bool) {
                             &renderer,
                         );
                         interrupt.store(false, Ordering::Relaxed);
+                        match outcome {
+                            EvalOutcome::Complete => {
+                                session_started = true;
+                                if let Some(active) = &mut journal {
+                                    if let Err(error) = active.push(&buffer) {
+                                        eprintln!("Recording stopped: {error}. The live session is not fully recorded.");
+                                        journal = None;
+                                    }
+                                }
+                            }
+                            EvalOutcome::RuntimeError => {
+                                session_started = true;
+                                if journal.take().is_some() {
+                                    eprintln!("Recording stopped after a runtime error. The journal preserves earlier completed cells only.");
+                                }
+                            }
+                            EvalOutcome::LintError => {}
+                        }
                     }
                     Err(error) => {
                         let diag =
@@ -600,7 +673,7 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
 :type PATH           Show the runtime type of a binding or member
 :inspect PATH        Preview a value without evaluating code
 :members PATH        List fields, keys, or array entries with runtime types
-:reset               Start a fresh session
+:record PATH         Save each successful cell to a new journal\n:restore PATH        Replay a journal in a fresh session (runs its code)\n:stop                Finish recording\n:reset               Start a fresh session
 :quit                Exit the REPL"
         ),
         ":bindings" => {
@@ -756,6 +829,99 @@ fn list_members(display: &str, value: &Value) {
     }
 }
 
+fn journal_path(argument: &str) -> Result<PathBuf, String> {
+    if argument.is_empty() {
+        return Err("give a path (quote it with double quotes if needed)".into());
+    }
+    let path: String = if argument.starts_with('"') {
+        serde_json::from_str(argument).map_err(|error| format!("invalid quoted path: {error}"))?
+    } else {
+        argument.to_owned()
+    };
+    if path.is_empty() {
+        return Err("give a nonempty path".into());
+    }
+    Ok(PathBuf::from(path))
+}
+
+fn restore_session(
+    saved: SavedSession,
+    interpreter: &mut Interpreter,
+    linter: &mut Linter,
+    cwd: Option<&Path>,
+    renderer: &diagnostic::DiagnosticRenderer,
+    interrupt: &AtomicBool,
+) -> bool {
+    let count = saved.cells.len();
+    let mut validated = Vec::with_capacity(count);
+    for (index, source) in saved.cells.into_iter().enumerate() {
+        if interrupt.load(Ordering::Relaxed) {
+            eprintln!("Restore cancelled during validation. No cells ran.");
+            return false;
+        }
+        let tokens: PositionedTokens = Lexer::new(&source)
+            .tokenize_with_positions()
+            .into_iter()
+            .map(|token| (token.token, token.position))
+            .collect();
+        match Parser::new(tokens.clone()).parse_interactive() {
+            Ok(Some(statements)) if !statements.is_empty() => {
+                validated.push((source, tokens, statements))
+            }
+            Ok(_) => {
+                eprintln!(
+                    "Cannot restore: cell {} is incomplete or empty. No cells ran.",
+                    index + 1
+                );
+                return false;
+            }
+            Err(error) => {
+                eprintln!(
+                    "Cannot restore: cell {} is invalid. No cells ran.",
+                    index + 1
+                );
+                let diag = diagnostic::parse_diagnostic(&error.message, error.line, error.column);
+                renderer.render(&diag, None, Some(&source));
+                return false;
+            }
+        }
+    }
+    if saved.incomplete_tail {
+        eprintln!("Ignoring an incomplete final journal entry.");
+    }
+    for (index, (source, tokens, statements)) in validated.into_iter().enumerate() {
+        if interrupt.load(Ordering::Relaxed) {
+            eprintln!("Restore cancelled after {index} of {count} cells.");
+            return index != 0;
+        }
+        let outcome = evaluate(
+            &source,
+            statements,
+            tokens,
+            interpreter,
+            linter,
+            cwd,
+            renderer,
+        );
+        if outcome != EvalOutcome::Complete {
+            eprintln!(
+                "Restore stopped at cell {} of {count}. Earlier effects were not undone.",
+                index + 1
+            );
+            return index != 0 || outcome == EvalOutcome::RuntimeError;
+        }
+    }
+    println!("Restored {count} completed cells.");
+    count != 0
+}
+
+#[derive(PartialEq, Eq)]
+enum EvalOutcome {
+    Complete,
+    LintError,
+    RuntimeError,
+}
+
 fn evaluate(
     source: &str,
     statements: Vec<ject::ast::Stmt>,
@@ -764,7 +930,7 @@ fn evaluate(
     linter: &mut Linter,
     cwd: Option<&Path>,
     renderer: &diagnostic::DiagnosticRenderer,
-) {
+) -> EvalOutcome {
     let mut candidate = linter
         .clone()
         .with_tokens_and_source(tokens, source.to_string());
@@ -779,13 +945,15 @@ fn evaluate(
         }
     }
     if has_errors {
-        return;
+        return EvalOutcome::LintError;
     }
     let mut completed = 0;
+    let mut outcome = EvalOutcome::Complete;
     match interpreter.interpret_repl_record(&statements, &mut completed) {
         Ok(Some(result)) => println!("{}", preview(&result)),
         Ok(_) => {}
         Err(error) => {
+            outcome = EvalOutcome::RuntimeError;
             if error.message == "Interrupted" {
                 println!("\n^C");
             } else {
@@ -813,6 +981,7 @@ fn evaluate(
     });
     candidate.retain_repl_bindings(&live);
     *linter = candidate;
+    outcome
 }
 
 /// Bounded, stable terminal output. Depth and item budgets also cover cycles in

@@ -2,8 +2,13 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn repl(source: &str) -> (String, String) {
+    repl_in(source, std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+}
+
+fn repl_in(source: &str, cwd: &std::path::Path) -> (String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ject"))
         .arg("repl")
+        .current_dir(cwd)
         .env("JECT_REPL_HISTORY", "")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -116,5 +121,111 @@ fn inspect_lists_typed_members_and_accepts_literal_selectors_only() {
     assert!(
         err.contains("No binding or member matches \"info["),
         "{err}"
+    );
+}
+
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "ject repl journal {}-{id}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn journal_replays_multiline_cells_and_ignores_truncated_final_record() {
+    let root = Scratch::new();
+    let (out, err) = repl_in(
+        concat!(
+            ":record \"my experiment.jrep\"\n",
+            "# comment only\n",
+            "let scale = 7\n",
+            "fn apply(n)\n\nreturn scale * n\nend\n",
+            "let bad = unknown_name\n",
+            ":stop\nexit\n",
+        ),
+        &root.0,
+    );
+    assert!(out.contains("2 completed cells"), "{out}");
+    assert!(err.contains("unknown_name"), "{err}");
+    let file = root.0.join("my experiment.jrep");
+    let recorded = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(recorded.lines().count(), 3, "{recorded}");
+    assert!(!recorded.contains("unknown_name"), "{recorded}");
+    let mut append = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    append.write_all(b"\"incomplete \xc3").unwrap();
+    drop(append);
+    let (out, err) = repl_in(":restore my experiment.jrep\napply(6)\nexit\n", &root.0);
+    assert!(
+        err.contains("Ignoring an incomplete final journal entry"),
+        "{err}"
+    );
+    assert!(
+        out.contains("Restored 2 completed cells.") && out.contains("42\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn journal_never_overwrites_and_validates_every_cell_before_running() {
+    let root = Scratch::new();
+    let file = root.0.join("owned.jrep");
+    let original = concat!(
+        "{\"format\":\"ject-repl\",\"version\":1}\n",
+        "\"print(777)\"\n",
+        "\"let =\"\n",
+    );
+    std::fs::write(&file, original).unwrap();
+    let (out, err) = repl_in(":record owned.jrep\n:restore owned.jrep\nexit\n", &root.0);
+    assert!(
+        err.contains("Cannot record session") && err.contains("No cells ran."),
+        "{err}"
+    );
+    assert!(!out.contains("777"), "{out}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    let (out, err) = repl_in(
+        "let retained = 42\n:restore owned.jrep\nretained\nexit\n",
+        &root.0,
+    );
+    assert!(
+        err.contains("current session was not changed") && out.contains("42\n"),
+        "{out}\n{err}"
+    );
+}
+
+#[test]
+fn runtime_error_stops_recording_before_the_session_can_diverge() {
+    let root = Scratch::new();
+    let (_, err) = repl_in(":record failure.jrep\nlet retained = 42\nthrow \"stop\"; let phantom = 99\nlet later = 1\nexit\n", &root.0);
+    assert!(
+        err.contains("Recording stopped after a runtime error"),
+        "{err}"
+    );
+    let recorded = std::fs::read_to_string(root.0.join("failure.jrep")).unwrap();
+    assert!(
+        recorded.contains("retained")
+            && !recorded.contains("phantom")
+            && !recorded.contains("later"),
+        "{recorded}"
     );
 }

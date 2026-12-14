@@ -56,3 +56,20 @@ forward it) adds a line even when the code is already complete.
 
 The default mode keeps the separate `.. ` prompt for editor integrations that
 expect it. Piped input uses the default behavior with or without `--cell`.
+
+## Save and resume experiments
+
+Start in a fresh session (or use `:reset`), then run `:record lab.jrep`.
+Each successfully run cell is saved immediately, preserving its original
+line breaks. Use `:stop` to finish without exiting. Recording is explicit,
+doesn't overwrite existing paths, and doesn't save syntax errors or rejected
+cells. A runtime error stops recording, since the failing cell might already
+have changed state. The journal keeps the successful prefix, not later state.
+
+In a fresh session opened from the same directory, use `:restore lab.jrep`
+to **run the recorded code again**. Restore syntax-checks the whole journal
+before running any cells and ignores a torn final entry after an interrupted
+write. It stops at the first runtime or lint error. This is a replay, not a
+memory snapshot: file writes, network requests and other side effects can
+happen again. Only restore trusted journals. Journal contents are plain text
+and can contain secrets you typed; on Unix a new journal starts with mode 0600.
