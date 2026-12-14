@@ -85,6 +85,11 @@ impl ReplHelper {
                 .strip_prefix(":type ")
                 .or_else(|| head.strip_prefix(":inspect "))
             {
+                if prefix.contains('.') {
+                    if let Some(matches) = self.member_candidates(before, start) {
+                        return (start, matches);
+                    }
+                }
                 if prefix.chars().all(ident) {
                     return (
                         start,
@@ -157,34 +162,8 @@ impl ReplHelper {
         {
             return (start, Vec::new());
         }
-        if let Some(object) = before[..start].strip_suffix('.') {
-            let object_start = object
-                .char_indices()
-                .rev()
-                .find(|&(_, c)| !ident(c))
-                .map_or(0, |(i, c)| i + c.len_utf8());
-            let name = &object[object_start..];
-            let after_chain = object[..object_start].ends_with('.');
-            let matches = if after_chain {
-                None
-            } else {
-                self.bindings.get(name)
-            };
-            return (
-                start,
-                matches
-                    .into_iter()
-                    .flat_map(|b| b.members.iter())
-                    .filter(|s| {
-                        s.starts_with(prefix)
-                            && s.chars()
-                                .next()
-                                .is_some_and(|c| c.is_alphabetic() || c == '_')
-                            && s.chars().all(ident)
-                    })
-                    .cloned()
-                    .collect(),
-            );
+        if let Some(matches) = self.member_candidates(before, start) {
+            return (start, matches);
         }
         if prefix.is_empty() || prefix.starts_with(|c: char| c.is_numeric()) {
             return (start, Vec::new());
@@ -197,6 +176,36 @@ impl ReplHelper {
             .filter(|n| n.starts_with(prefix))
             .collect();
         (start, names.into_iter().map(str::to_owned).collect())
+    }
+
+    fn member_candidates(&self, before: &str, start: usize) -> Option<Vec<String>> {
+        let ident = |c: char| c == '_' || c.is_alphanumeric();
+        let object = before[..start].strip_suffix('.')?;
+        let object_start = object
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !ident(c))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let name = &object[object_start..];
+        if object[..object_start].ends_with('.') {
+            return Some(Vec::new());
+        }
+        let prefix = &before[start..];
+        Some(
+            self.bindings
+                .get(name)
+                .into_iter()
+                .flat_map(|b| b.members.iter())
+                .filter(|s| {
+                    s.starts_with(prefix)
+                        && s.chars()
+                            .next()
+                            .is_some_and(|c| c.is_alphabetic() || c == '_')
+                        && s.chars().all(ident)
+                })
+                .cloned()
+                .collect(),
+        )
     }
 }
 
@@ -508,30 +517,54 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
                 println!("{name}: {}", info.kind);
             }
         }
-        ":type" => eprintln!("Usage: :type NAME"),
-        ":inspect" => eprintln!("Usage: :inspect NAME"),
-        other if other.starts_with(":inspect ") => {
-            let name = other[9..].trim();
+        ":type" => eprintln!("Usage: :type NAME[.MEMBER]"),
+        ":inspect" => eprintln!("Usage: :inspect NAME[.MEMBER]"),
+        other if other.starts_with(":inspect ") || other.starts_with(":type ") => {
+            let (action, path) = other.split_once(' ').expect("matched command argument");
+            let path = path.trim();
+            let parts: Vec<_> = path.split('.').collect();
+            let valid = |part: &&str| {
+                let mut chars = part.chars();
+                chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+                    && chars.all(|c| c == '_' || c.is_alphanumeric())
+            };
+            if parts.len() > 16 || !parts.iter().all(valid) {
+                eprintln!("Use a binding or member name, for example :inspect math.gcd");
+                return;
+            }
             let mut found = false;
             interpreter.visit_repl_bindings(|candidate, value| {
-                if candidate == name {
-                    println!("{name}: {} = {}", value.type_name(), preview(value));
-                    found = true;
+                if candidate == parts[0] {
+                    found = inspect_path(path, value, &parts[1..], action == ":inspect");
                 }
             });
             if !found {
-                eprintln!("No binding named {name:?}");
-            }
-        }
-        other if other.starts_with(":type ") => {
-            let name = other[6..].trim();
-            if let Some(info) = bindings.get(name) {
-                println!("{name}: {}", info.kind);
-            } else {
-                eprintln!("No binding named {name:?}");
+                if parts.len() == 1 {
+                    eprintln!("No binding named {path:?}");
+                } else {
+                    eprintln!("No binding or member matches {path:?}");
+                }
             }
         }
         _ => eprintln!("Unknown REPL command. Try :help."),
+    }
+}
+
+fn inspect_path(display: &str, value: &Value, path: &[&str], show_value: bool) -> bool {
+    let Some((&name, rest)) = path.split_first() else {
+        if show_value {
+            println!("{display}: {} = {}", value.type_name(), preview(value));
+        } else {
+            println!("{display}: {}", value.type_name());
+        }
+        return true;
+    };
+    let visit = |child: &Value| inspect_path(display, child, rest, show_value);
+    match value {
+        Value::ModuleObject(m) => m.get(name).is_some_and(visit),
+        Value::StructInstance { fields, .. } => fields.get(name).is_some_and(visit),
+        Value::Dictionary(m) => m.borrow().get(name).is_some_and(visit),
+        _ => false,
     }
 }
 
