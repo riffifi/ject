@@ -273,6 +273,18 @@ impl Linter {
         (diagnostics, has_errors)
     }
 
+    /// Evaluation may stop midway through a submission. Discard names that
+    /// linting saw but that never became live, keeping successfully executed
+    /// declarations and their signatures.
+    pub fn retain_repl_bindings(&mut self, live: &HashSet<String>) {
+        if let Some(global) = self.scopes.first_mut() {
+            global.retain(|name, _| live.contains(name));
+        }
+        self.functions.retain(|name| live.contains(name));
+        self.function_signatures
+            .retain(|name, _| live.contains(name));
+    }
+
     // REPL-specific linting that maintains state between statements
     pub fn lint_repl(&mut self, statements: &[Stmt]) -> (Vec<Diagnostic>, bool) {
         self.reset_declaration_positions();

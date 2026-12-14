@@ -6,6 +6,8 @@ pub struct Parser {
     current: usize,
     positioned: bool,
     expression_depth: usize,
+    expected_more_input: bool,
+    interactive: bool,
 }
 
 #[derive(Debug)]
@@ -32,6 +34,8 @@ impl Parser {
             current: 0,
             positioned: true,
             expression_depth: 0,
+            expected_more_input: false,
+            interactive: false,
         }
     }
 
@@ -46,6 +50,8 @@ impl Parser {
             current: 0,
             positioned: false,
             expression_depth: 0,
+            expected_more_input: false,
+            interactive: false,
         }
     }
 
@@ -62,6 +68,24 @@ impl Parser {
         }
 
         Ok(statements)
+    }
+
+    /// Parse a REPL submission without using a second, approximate block grammar.
+    pub fn parse_interactive(&mut self) -> Result<Option<Vec<Stmt>>, ParseError> {
+        self.interactive = true;
+        match self.parse() {
+            Ok(statements) => Ok(Some(statements)),
+            Err(error)
+                if (self.is_at_end() && self.expected_more_input)
+                    || matches!(
+                        error.message.as_str(),
+                        "Unterminated string literal" | "Unterminated multiline comment"
+                    ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn statement(&mut self) -> ParseResult<Stmt> {
@@ -86,10 +110,12 @@ impl Parser {
                 // `if` can be either a statement block or a conditional *expression*.
                 // Try the expression form first; if it fails, fall back to statement parsing.
                 let start = self.current;
+                let expected_more_input = self.expected_more_input;
                 match self.expression() {
                     Ok(expr) => Ok(Stmt::Expression(expr)),
                     Err(_) => {
                         self.current = start;
+                        self.expected_more_input = expected_more_input;
                         self.if_statement()
                     }
                 }
@@ -809,6 +835,7 @@ impl Parser {
         } else if !self.check(&Token::ElseIf) && !self.check(&Token::Else) {
             // Ran out of input without finding 'end' (and this isn't an if-chain
             // stopping at elseif/else, which is a legitimate, different exit).
+            self.expected_more_input = true;
             return Err(self.error("Expected 'end' to close this block but got Eof".to_string()));
         }
 
@@ -1359,7 +1386,13 @@ impl Parser {
             Token::InterpolatedString(parts) => Ok(Expr::InterpolatedString(parts)),
             Token::Identifier(name) => Ok(Expr::Identifier(name)),
             Token::LeftParen => {
+                if self.interactive {
+                    while self.match_token(&Token::Newline) {}
+                }
                 let expr = self.expression()?;
+                if self.interactive {
+                    while self.match_token(&Token::Newline) {}
+                }
                 self.consume(Token::RightParen, "Expected ')' after expression")?;
                 Ok(expr)
             }
@@ -1972,9 +2005,11 @@ impl Parser {
     }
 
     fn advance(&mut self) -> Token {
-        if !self.is_at_end() {
-            self.current += 1;
+        if self.is_at_end() {
+            self.expected_more_input = true;
+            return Token::Eof;
         }
+        self.current += 1;
         self.previous()
     }
 
@@ -2028,6 +2063,9 @@ impl Parser {
         if self.check(&token) {
             Ok(self.advance())
         } else {
+            if self.is_at_end() {
+                self.expected_more_input = true;
+            }
             Err(self.error(format!("{} but got {:?}", message, self.peek())))
         }
     }

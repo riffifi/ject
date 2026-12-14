@@ -151,6 +151,7 @@ pub struct Lexer {
     column: usize,
     current_char: Option<char>,
     emitted_non_trivia: bool,
+    ends_in_line_comment: bool,
 }
 
 impl Lexer {
@@ -165,6 +166,7 @@ impl Lexer {
             column: 1,
             current_char,
             emitted_non_trivia: false,
+            ends_in_line_comment: false,
         }
     }
 
@@ -486,7 +488,13 @@ impl Lexer {
         }
     }
 
+    /// True after lexing a prefix whose cursor is inside a line comment.
+    pub fn ends_in_line_comment(&self) -> bool {
+        self.ends_in_line_comment
+    }
+
     pub fn next_token(&mut self) -> LocatedToken {
+        self.ends_in_line_comment = false;
         loop {
             let start_pos = self.current_position();
             match self.current_char {
@@ -506,6 +514,7 @@ impl Lexer {
                         }
                     } else {
                         self.skip_comment();
+                        self.ends_in_line_comment = self.current_char.is_none();
                     }
                     continue;
                 }

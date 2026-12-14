@@ -369,6 +369,11 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Inspect live REPL bindings without evaluating expressions or calling user code.
+    pub fn visit_repl_bindings(&self, visit: impl FnMut(&str, &Value)) {
+        self.environment.visit_visible(visit);
+    }
+
     /// Same as `interpret`, but if the final statement is a bare expression (not an
     /// assignment, a `print`, etc.), its value is returned instead of being silently
     /// discarded -- this is what lets a REPL echo `2 + 2` -> `4` the way Python's does,
