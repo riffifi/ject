@@ -48,6 +48,10 @@ class Session:
     def prompt(self):
         self.expect(rb">> ")
 
+    def fresh_prompt(self):
+        # Unlike a repaint, a fresh readline enables bracketed paste again.
+        self.expect(rb"\x1b\[\?2004h\r\x1b\[K>> ")
+
     def result(self, number):
         self.expect(rb"\r\n" + str(number).encode() + rb"\r\n")
         self.prompt()
@@ -169,6 +173,53 @@ def main(executable):
             repl.send("let bonus = 40\x0fbonus + 2\r")
             repl.result(42)
             repl.finish()
+        recall_root = project / "recall"
+        recall_root.mkdir()
+        with Session(executable, recall_root, "--cell") as repl:
+            repl.send("let visits = 0\r")
+            repl.fresh_prompt()
+            repl.send("visits = visits + 1\r")
+            repl.fresh_prompt()
+            repl.send("  12345\r")
+            repl.result(12345)
+            repl.send(":history 12345\r")
+            repl.expect(rb"No matching history entries")
+            repl.fresh_prompt()
+            repl.send(":history visits +\r")
+            repl.expect(rb"\r\n +1  visits = visits \+ 1\r\n")
+            repl.fresh_prompt()
+            # Prefill, then cancel. Reading visits proves recall did not run the cell.
+            repl.send(":edit 1\r")
+            repl.fresh_prompt()
+            repl.send("\x03")
+            repl.expect(rb"\^C")
+            repl.fresh_prompt()
+            repl.send("visits\r")
+            repl.result(1)
+            repl.send(":edit 2\r")
+            repl.fresh_prompt()
+            repl.send("\x05\x7f9\r")
+            repl.fresh_prompt()
+            repl.send("visits\r")
+            repl.result(10)
+            repl.send("fn recall_test()\r\treturn 8\rend\r")
+            repl.fresh_prompt()
+            repl.finish()
+        with Session(executable, recall_root, "--cell") as repl:
+            # Search includes later lines, and the complete cell survives a restart.
+            repl.send(":history return 8\r")
+            repl.expect(rb" +1  fn recall_test\(\)\\n +return 8\\nend")
+            repl.fresh_prompt()
+            repl.send(":edit 1\r")
+            repl.fresh_prompt()
+            repl.send("\x1b[A\x05\x7f7\x1b[B\r")
+            repl.fresh_prompt()
+            repl.send("recall_test()\r")
+            repl.result(7)
+            repl.send(":edit 0\r")
+            repl.expect(rb"Usage: :edit NUMBER")
+            repl.fresh_prompt()
+            repl.finish()
         with Session(executable, root) as repl:
             repl.send(":record crashed.jrep\r")
             repl.expect(rb"Recording completed cells")
@@ -187,7 +238,7 @@ def main(executable):
             repl.send("checkpoint + 1\r")
             repl.result(42)
             repl.finish()
-    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, and crash recovery passed.")
+    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, safe history recall, and crash recovery passed.")
 
 
 if __name__ == "__main__":

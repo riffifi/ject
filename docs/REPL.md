@@ -24,6 +24,12 @@ until it returns.
   Comments and ordinary strings are left alone.
 - **Up/Down** browse history; **Ctrl+R** searches it. A completed multiline
   submission is stored as one history entry.
+- **`:history [TEXT]`** shows the newest 20 matching history entries. The
+  optional search is a case-sensitive substring, including within multiline
+  cells. **`:edit NUMBER`** loads one into the terminal prompt as editable
+  text without running it. Press Enter to submit or Ctrl+C to discard the
+  draft. Numbers are relative to the newest entry and can change after a
+  submission. Use `--cell` for easier movement through multiline drafts.
 - **`:bindings`** lists live names with their runtime types.
 - **`:type NAME`** shows a binding's type, and **`:inspect NAME`** shows a bounded
   preview without invoking the binding. Use a dotted name like `:inspect math.gcd`

@@ -6,7 +6,7 @@ use rustyline::completion::{Completer, Pair};
 use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
-use rustyline::history::DefaultHistory;
+use rustyline::history::{DefaultHistory, History as _, SearchDirection};
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{
     Cmd, CompletionType, ConditionalEventHandler, Config, Context, Editor, Event, EventContext,
@@ -27,7 +27,9 @@ use journal::{Journal, SavedSession, MAX_CELL_BYTES};
 
 const COMMANDS: &[&str] = &[
     ":bindings",
+    ":edit",
     ":help",
+    ":history",
     ":inspect",
     ":members",
     ":quit",
@@ -438,7 +440,8 @@ impl ConditionalEventHandler for IndentCell {
 type PositionedTokens = Vec<(crate::lexer::Token, crate::lexer::SourcePosition)>;
 
 pub(crate) fn run(edit_cells: bool) {
-    let cell_mode = edit_cells && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let cell_mode = edit_cells && terminal;
     println!("Ject REPL - version {}", env!("CARGO_PKG_VERSION"));
     println!(
         "Tab completes, Up recalls history, :help lists commands. Ctrl+C cancels; Ctrl+D exits.\n"
@@ -506,6 +509,7 @@ pub(crate) fn run(edit_cells: bool) {
 
     let renderer = diagnostic::DiagnosticRenderer::new();
     let mut buffer = String::new();
+    let mut recall: Option<String> = None;
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
     loop {
@@ -513,7 +517,11 @@ pub(crate) fn run(edit_cells: bool) {
         helper.pending.clone_from(&buffer);
         helper.update(&interpreter);
         let prompt = if buffer.is_empty() { ">> " } else { ".. " };
-        match editor.readline(prompt) {
+        let input = match recall.take() {
+            Some(source) => editor.readline_with_initial(prompt, (source.as_str(), "")),
+            None => editor.readline(prompt),
+        };
+        match input {
             Ok(line) => {
                 if buffer.is_empty() {
                     let trimmed = line.trim();
@@ -529,6 +537,14 @@ pub(crate) fn run(edit_cells: bool) {
                             .split_once(char::is_whitespace)
                             .map_or((trimmed, ""), |(verb, rest)| (verb, rest.trim()));
                         match (verb, arg) {
+                            (":history", query) => show_history(editor.history(), query),
+                            (":edit", _) if !terminal => {
+                                eprintln!(":edit needs an interactive terminal.");
+                            }
+                            (":edit", number) => match recall_cell(editor.history(), number) {
+                                Ok(source) => recall = Some(source),
+                                Err(error) => eprintln!("{error}"),
+                            },
                             (":reset", "") => {
                                 interpreter = new_interpreter();
                                 linter = Linter::new();
@@ -660,6 +676,72 @@ pub(crate) fn run(edit_cells: bool) {
     }
 }
 
+const HISTORY_RESULTS: usize = 20;
+const HISTORY_PREVIEW_CHARS: usize = 80;
+
+fn show_history(history: &DefaultHistory, query: &str) {
+    let mut shown = 0;
+    for offset in 1..=history.len() {
+        let Ok(Some(entry)) = history.get(history.len() - offset, SearchDirection::Forward) else {
+            continue;
+        };
+        if !entry.entry.contains(query) {
+            continue;
+        }
+        if shown == HISTORY_RESULTS {
+            println!("Showing the newest {HISTORY_RESULTS} matches; narrow with :history TEXT.");
+            break;
+        }
+        println!("{offset:>4}  {}", history_preview(&entry.entry));
+        shown += 1;
+    }
+    if shown == 0 {
+        println!("No matching history entries.");
+    }
+}
+
+fn history_preview(source: &str) -> String {
+    let mut chars = source.chars();
+    let mut preview = String::new();
+    for ch in chars.by_ref().take(HISTORY_PREVIEW_CHARS) {
+        match ch {
+            '\n' => preview.push_str("\\n"),
+            '\t' => preview.push_str("\\t"),
+            c if c.is_control() => preview.extend(c.escape_default()),
+            c => preview.push(c),
+        }
+    }
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn recall_cell(history: &DefaultHistory, number: &str) -> Result<String, &'static str> {
+    let offset = number
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n > 0 && n <= history.len())
+        .ok_or("Usage: :edit NUMBER (see :history for available numbers)")?;
+    let entry = history
+        .get(history.len() - offset, SearchDirection::Forward)
+        .ok()
+        .flatten()
+        .ok_or("That history entry is no longer available.")?;
+    let source = entry.entry.as_ref();
+    // Never prefill commands or terminal controls from an externally edited history file.
+    if source.len() > MAX_CELL_BYTES
+        || source.trim_start().starts_with(':')
+        || source.trim() == "exit"
+        || source
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err("That history entry cannot be opened in the editor.");
+    }
+    Ok(source.to_owned())
+}
+
 const INSPECTION_USAGE: &str =
     "Use a binding or member name, for example :inspect math.gcd or :inspect rows[0].name";
 
@@ -673,6 +755,8 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
 :type PATH           Show the runtime type of a binding or member
 :inspect PATH        Preview a value without evaluating code
 :members PATH        List fields, keys, or array entries with runtime types
+:history [TEXT]      Find earlier submissions, newest first
+:edit NUMBER         Open a history entry for editing without running it
 :record PATH         Save each successful cell to a new journal\n:restore PATH        Replay a journal in a fresh session (runs its code)\n:stop                Finish recording\n:reset               Start a fresh session
 :quit                Exit the REPL"
         ),
@@ -1086,6 +1170,34 @@ fn preview(value: &Value) -> String {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn history_preview_escapes_controls_and_bounds_unicode() {
+        assert_eq!(history_preview("café\n\t\x1b[2J"), r"café\n\t\u{1b}[2J");
+        let long = "茶".repeat(HISTORY_PREVIEW_CHARS + 1);
+        assert_eq!(
+            history_preview(&long),
+            format!("{}…", "茶".repeat(HISTORY_PREVIEW_CHARS))
+        );
+    }
+
+    #[test]
+    fn edit_recalls_by_recency_without_changing_source_or_history() {
+        let mut history = DefaultHistory::new();
+        let original = "fn tâche()\n    return 7\nend";
+        history.add(original).unwrap();
+        history.add("42").unwrap();
+        assert_eq!(recall_cell(&history, "1").unwrap(), "42");
+        assert_eq!(recall_cell(&history, "2").unwrap(), original);
+        assert!(recall_cell(&history, "0").is_err());
+        assert!(recall_cell(&history, "3").is_err());
+        assert_eq!(history.len(), 2);
+
+        for injected in [":restore replay.jrep", "exit", "42\x1b[2J"] {
+            history.add(injected).unwrap();
+            assert!(recall_cell(&history, "1").is_err());
+        }
+    }
 
     #[test]
     fn colors_keep_unicode_source_and_comment_bytes_unchanged() {
