@@ -1,0 +1,128 @@
+"""Exercise the actual Rust REPL through a Unix terminal (no Python packages)."""
+
+import errno
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import signal
+import sys
+import tempfile
+import time
+
+
+class Session:
+    def __init__(self, executable, root):
+        self.pid, self.fd = pty.fork()
+        self.pending = b""
+        if self.pid == 0:
+            try:
+                os.chdir(root)
+                os.environ.update(TERM="xterm-256color", JECT_REPL_HISTORY="history")
+                os.execv(executable, [executable, "repl"])
+            except OSError as exc:
+                print(exc, file=sys.stderr, flush=True)
+                os._exit(127)
+
+    def send(self, value):
+        os.write(self.fd, value.encode("utf-8"))
+
+    def expect(self, pattern):
+        deadline = time.monotonic() + 8
+        while not (match := re.search(pattern, self.pending)):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self.fd], [], [], remaining)[0]:
+                raise AssertionError(f"Expected {pattern!r} in {self.pending[-2048:]!r}")
+            try:
+                chunk = os.read(self.fd, 8192)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                chunk = b""
+            if not chunk:
+                raise AssertionError(f"REPL exited before {pattern!r}: {self.pending[-2048:]!r}")
+            self.pending += chunk
+        self.pending = self.pending[match.end():]
+
+    def prompt(self):
+        self.expect(rb">> ")
+
+    def result(self, number):
+        self.expect(rb"\r\n" + str(number).encode() + rb"\r\n")
+        self.prompt()
+
+    def finish(self):
+        self.send("\x04")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.pid = None
+                assert os.waitstatus_to_exitcode(status) == 0, status
+                return
+            time.sleep(0.01)
+        raise AssertionError("REPL did not exit on Ctrl+D")
+
+    def __enter__(self):
+        self.prompt()
+        return self
+
+    def __exit__(self, *_):
+        try:
+            if self.pid is not None:
+                try:
+                    os.kill(self.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(self.pid, 0)
+        finally:
+            os.close(self.fd)
+
+
+def main(executable):
+    with tempfile.TemporaryDirectory(prefix="Ject REPL ") as root:
+        with Session(executable, root) as repl:
+            repl.send("let récital = 41\r")
+            repl.prompt()
+            repl.send("réc\t + 1\r")
+            repl.result(42)
+            repl.send("let point = {latitude:42}\r")
+            repl.prompt()
+            repl.send("point.lat\t\r")
+            repl.result(42)
+            repl.send("fn double(value)\r")
+            repl.expect(rb"\.\. ")
+            repl.send("\r")
+            repl.expect(rb"\.\. ")
+            repl.send("return value * 2\r")
+            repl.expect(rb"\.\. ")
+            repl.send("end\r")
+            repl.prompt()
+            repl.send("double(21)\r")
+            repl.result(42)
+            repl.send("fn aborted()\r")
+            repl.expect(rb"\.\. ")
+            repl.send("\x03")
+            repl.expect(rb"\^C")
+            repl.prompt()
+            repl.send('print "loop-ready"; while true do end\r')
+            repl.expect(rb"\r\nloop-ready\r\n")
+            repl.send("\x03")
+            repl.expect(rb"\^C")
+            repl.prompt()
+            repl.send(":inspect récital\r")
+            repl.expect("récital: integer = 41".encode())
+            repl.prompt()
+            repl.send("6 * 7\r")
+            repl.result(42)
+            repl.finish()
+        with Session(executable, root) as repl:
+            repl.send("\x1b[A\r")
+            repl.result(42)
+            repl.finish()
+    print("REPL PTY: Unicode completion, member completion, multiline, both Ctrl+C modes, inspection, EOF, and history passed.")
+
+
+if __name__ == "__main__":
+    main(str(Path(sys.argv[1]).resolve(strict=True)))
