@@ -8,7 +8,7 @@ packager verifies the executable architecture and derives its glibc
 requirement from the ELF. Only stable x.y.z versions are supported.
 
 ~~~sh
-packaging/build-deb.sh ./dist/ject-x86_64-unknown-linux-gnu ./dist
+sh packaging/build-deb.sh ./dist/ject-x86_64-unknown-linux-gnu ./dist
 sudo apt install ./dist/ject_VERSION_amd64.deb
 ject --version
 sudo apt remove ject
