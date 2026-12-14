@@ -30,6 +30,13 @@ until it returns.
   text without running it. Press Enter to submit or Ctrl+C to discard the
   draft. Numbers are relative to the newest entry and can change after a
   submission. Use `--cell` for easier movement through multiline drafts.
+- **`:save NUMBERS PATH`** writes selected history cells to a new source file
+  without running them. For example, `:save 3,2,1 "my scratch.ject"` writes
+  those three cells in that order. Use the numbers from `:history` before
+  submitting another cell. Include any earlier bindings or imports your code
+  needs; the command writes source, not a snapshot of live values.
+  It never overwrites an existing file. Exports are limited to 32 cells and
+  1 MiB, and start with owner-only permissions on Unix.
 - **`:bindings`** lists live names with their runtime types.
 - **`:type NAME`** shows a binding's type, and **`:inspect NAME`** shows a bounded
   preview without invoking the binding. Use a dotted name like `:inspect math.gcd`

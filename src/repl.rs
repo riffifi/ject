@@ -14,7 +14,7 @@ use rustyline::{
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -36,6 +36,7 @@ const COMMANDS: &[&str] = &[
     ":record",
     ":reset",
     ":restore",
+    ":save",
     ":stop",
     ":type",
 ];
@@ -545,6 +546,14 @@ pub(crate) fn run(edit_cells: bool) {
                                 Ok(source) => recall = Some(source),
                                 Err(error) => eprintln!("{error}"),
                             },
+                            (":save", selection) => match save_cells(editor.history(), selection) {
+                                Ok((count, path)) => println!(
+                                    "Saved {count} {} to {:?}.",
+                                    if count == 1 { "cell" } else { "cells" },
+                                    path
+                                ),
+                                Err(error) => eprintln!("Cannot save cells: {error}"),
+                            },
                             (":reset", "") => {
                                 interpreter = new_interpreter();
                                 linter = Linter::new();
@@ -566,7 +575,7 @@ pub(crate) fn run(edit_cells: bool) {
                             (":record" | ":restore", _) if session_started || journal.is_some() => {
                                 eprintln!("Start a fresh REPL or use :reset before {verb}; the current session was not changed.");
                             }
-                            (":record", _) => match journal_path(arg).and_then(|path| {
+                            (":record", _) => match command_path(arg).and_then(|path| {
                                 Journal::create(&path).map_err(|error| error.to_string())
                             }) {
                                 Ok(new) => {
@@ -575,7 +584,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 }
                                 Err(error) => eprintln!("Cannot record session: {error}"),
                             },
-                            (":restore", _) => match journal_path(arg).and_then(|path| {
+                            (":restore", _) => match command_path(arg).and_then(|path| {
                                 SavedSession::read(&path).map_err(|error| error.to_string())
                             }) {
                                 Ok(saved) => {
@@ -718,28 +727,105 @@ fn history_preview(source: &str) -> String {
 }
 
 fn recall_cell(history: &DefaultHistory, number: &str) -> Result<String, &'static str> {
+    select_history_cell(history, number)
+        .map(Cow::into_owned)
+        .map_err(|error| match error {
+            CellSelectionError::InvalidNumber => {
+                "Usage: :edit NUMBER (see :history for available numbers)"
+            }
+            CellSelectionError::Unavailable => "That history entry is no longer available.",
+            CellSelectionError::InvalidSource => {
+                "That history entry cannot be opened in the editor."
+            }
+        })
+}
+
+#[derive(Clone, Copy)]
+enum CellSelectionError {
+    InvalidNumber,
+    Unavailable,
+    InvalidSource,
+}
+
+fn select_history_cell<'a>(
+    history: &'a DefaultHistory,
+    number: &str,
+) -> Result<Cow<'a, str>, CellSelectionError> {
     let offset = number
         .parse::<usize>()
         .ok()
         .filter(|&n| n > 0 && n <= history.len())
-        .ok_or("Usage: :edit NUMBER (see :history for available numbers)")?;
+        .ok_or(CellSelectionError::InvalidNumber)?;
     let entry = history
         .get(history.len() - offset, SearchDirection::Forward)
         .ok()
         .flatten()
-        .ok_or("That history entry is no longer available.")?;
-    let source = entry.entry.as_ref();
-    // Never prefill commands or terminal controls from an externally edited history file.
+        .ok_or(CellSelectionError::Unavailable)?;
+    let source = entry.entry;
+    // Never prefill or export commands or terminal controls from an edited history file.
     if source.len() > MAX_CELL_BYTES
+        || source.trim().is_empty()
         || source.trim_start().starts_with(':')
         || source.trim() == "exit"
         || source
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
     {
-        return Err("That history entry cannot be opened in the editor.");
+        return Err(CellSelectionError::InvalidSource);
     }
-    Ok(source.to_owned())
+    Ok(source)
+}
+
+fn save_cells(history: &DefaultHistory, selection: &str) -> Result<(usize, PathBuf), String> {
+    const USAGE: &str = "use :save NUMBER[,NUMBER…] PATH (see :history for numbers)";
+    const MAX_EXPORT_CELLS: usize = 32;
+    const MAX_EXPORT_BYTES: usize = 1024 * 1024;
+
+    let (numbers, destination) = selection.split_once(char::is_whitespace).ok_or(USAGE)?;
+    let path = command_path(destination.trim_start())?;
+    let mut output = String::new();
+    let mut count = 0;
+    for number in numbers.split(',') {
+        count += 1;
+        if count > MAX_EXPORT_CELLS {
+            return Err(format!("select at most {MAX_EXPORT_CELLS} cells"));
+        }
+        let source = select_history_cell(history, number).map_err(|error| match error {
+            CellSelectionError::InvalidNumber => {
+                format!("invalid history number {number:?}; {USAGE}")
+            }
+            CellSelectionError::Unavailable | CellSelectionError::InvalidSource => {
+                format!("history entry {number:?} cannot be exported")
+            }
+        })?;
+        let separator = if count == 1 { "" } else { "\n" };
+        let ending = if source.ends_with('\n') { "" } else { "\n" };
+        if output.len() + separator.len() + source.len() + ending.len() > MAX_EXPORT_BYTES {
+            return Err("selected source exceeds 1 MiB".into());
+        }
+        output.push_str(separator);
+        output.push_str(source.as_ref());
+        output.push_str(ending);
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("{path:?} already exists; choose a new path")
+        } else {
+            format!("{path:?}: {error}")
+        }
+    })?;
+    file.write_all(output.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("{path:?} may contain a partial write: {error}"))?;
+    Ok((count, path))
 }
 
 const INSPECTION_USAGE: &str =
@@ -757,6 +843,7 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
 :members PATH        List fields, keys, or array entries with runtime types
 :history [TEXT]      Find earlier submissions, newest first
 :edit NUMBER         Open a history entry for editing without running it
+:save NUMBERS PATH   Write selected history cells to a new source file
 :record PATH         Save each successful cell to a new journal\n:restore PATH        Replay a journal in a fresh session (runs its code)\n:stop                Finish recording\n:reset               Start a fresh session
 :quit                Exit the REPL"
         ),
@@ -913,7 +1000,7 @@ fn list_members(display: &str, value: &Value) {
     }
 }
 
-fn journal_path(argument: &str) -> Result<PathBuf, String> {
+fn command_path(argument: &str) -> Result<PathBuf, String> {
     if argument.is_empty() {
         return Err("give a path (quote it with double quotes if needed)".into());
     }

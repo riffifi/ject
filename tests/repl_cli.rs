@@ -229,3 +229,50 @@ fn runtime_error_stops_recording_before_the_session_can_diverge() {
         "{recorded}"
     );
 }
+
+#[test]
+fn save_exports_selected_multiline_cells_in_order_without_running_them() {
+    let root = Scratch::new();
+    let (out, err) = repl_in(
+        concat!(
+            "let factor = 7\n",
+            "fn résultat(x)\n\n    return factor * x\nend\n",
+            "print résultat(6)\n",
+            "  let private = \"not exported\"\n",
+            ":save 3,99,1 invalid.ject\n",
+            ":save 3,2,1 \"résultat demo.ject\"\n",
+            ":save 1 \"résultat demo.ject\"\n",
+        ),
+        &root.0,
+    );
+    assert_eq!(
+        out.lines().filter(|line| line.ends_with(">> 42")).count(),
+        1,
+        "{out}"
+    );
+    assert!(out.contains("Saved 3 cells"), "{out}");
+    assert!(err.contains("invalid history number"), "{err}");
+    assert!(err.contains("already exists"), "{err}");
+    assert!(!root.0.join("invalid.ject").exists());
+    let saved = root.0.join("résultat demo.ject");
+    assert_eq!(
+        std::fs::read_to_string(&saved).unwrap(),
+        concat!(
+            "let factor = 7\n\n",
+            "fn résultat(x)\n\n    return factor * x\nend\n\n",
+            "print résultat(6)\n",
+        )
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(saved.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    let script = Command::new(env!("CARGO_BIN_EXE_ject"))
+        .arg(&saved)
+        .current_dir(&root.0)
+        .output()
+        .unwrap();
+    assert!(script.status.success(), "{:?}", script.stderr);
+    assert_eq!(String::from_utf8_lossy(&script.stdout).trim(), "42");
+}
