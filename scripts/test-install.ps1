@@ -26,12 +26,32 @@ try {
         throw 'Installed executable is missing from PATH'
     }
 
+    $project = Join-Path $scratch 'smoke-project'
+    $null = New-Item -ItemType Directory -Path $project
+    Push-Location -LiteralPath $project
+    try {
+        & $executable init
+        if ($LASTEXITCODE -ne 0) { throw 'Installed Ject failed to initialize a package' }
+        & $executable check
+        if ($LASTEXITCODE -ne 0) { throw 'Installed Ject failed to check the package' }
+        $output = & $executable run
+        if ($LASTEXITCODE -ne 0 -or !($output -join '').Trim()) {
+            throw 'Installed Ject failed to run the package'
+        }
+    } finally { Pop-Location }
+
     Set-Content -LiteralPath "$asset.sha256" -Value ('0' * 64)
     $failed = $false
     try { & $manager update @pathOptions } catch { $failed = $_.Exception.Message -like 'Checksum mismatch*' }
     if (!$failed) { throw 'Expected the checksum failure' }
     if ((& $executable --version) -ne $expected) { throw 'Failed update changed the executable' }
     Set-Content -LiteralPath "$asset.sha256" -Value $hash
+    $failed = $false
+    try { & $manager update v999.999.999 @pathOptions } catch {
+        $failed = $_.Exception.Message -like 'Wanted v999.999.999,*'
+    }
+    if (!$failed) { throw 'Expected the release-tag mismatch' }
+    if ((& $executable --version) -ne $expected) { throw 'Rejected version changed the executable' }
     & $manager update @pathOptions
     if ((& $executable --version) -ne $expected) { throw 'Updated version differs' }
     & $manager uninstall @pathOptions
