@@ -63,3 +63,13 @@ fn malformed_input_is_reported_without_consuming_the_next_command() {
         "{err}"
     );
 }
+
+#[test]
+fn runtime_error_preserves_prior_bindings_without_remembering_unreached_signatures() {
+    let (out, err) = repl("fn f(x) return x end\nlet kept = 42; throw \"stop\"; fn f(x,y) return x end\nf(kept)\nexit\n");
+    assert!(
+        err.contains("Uncaught error") && !err.contains("missing required argument"),
+        "{err}"
+    );
+    assert!(out.contains("42\n"), "{out}");
+}
