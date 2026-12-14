@@ -1375,8 +1375,26 @@ fn materialize_git_dependency(
         ),
     )
     .map_err(|error| format!("failed to write git metadata: {error}"))?;
-    fs::rename(&temporary, destination)
-        .map_err(|error| format!("failed to install {}: {error}", destination.display()))
+    publish_git_checkout(&temporary, destination)
+}
+
+fn publish_git_checkout(temporary: &Path, destination: &Path) -> Result<(), String> {
+    match fs::rename(temporary, destination) {
+        Ok(()) => Ok(()),
+        // Another process may have published this URL and revision while we
+        // cloned it. The caller still loads and validates the winning checkout.
+        Err(_)
+            if destination.join(MANIFEST_FILE).is_file()
+                && destination.join(".ject-git-source").is_file() =>
+        {
+            fs::remove_dir_all(temporary)
+                .map_err(|error| format!("failed to remove {}: {error}", temporary.display()))
+        }
+        Err(error) => Err(format!(
+            "failed to install {}: {error}",
+            destination.display()
+        )),
+    }
 }
 
 fn download_registry_package(
@@ -1717,6 +1735,40 @@ fn scaffold_native(root: &Path, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_git_checkout_wins_and_losing_staging_is_removed() {
+        let root = std::env::temp_dir().join(format!(
+            "ject-git-cache-publish-test-{}", std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let destination = root.join("destination");
+        let winner = root.join("winner");
+        let loser = root.join("loser");
+        for (stage, value) in [(&winner, "winner"), (&loser, "loser")] {
+            fs::create_dir_all(stage).unwrap();
+            fs::write(stage.join(MANIFEST_FILE), value).unwrap();
+            fs::write(stage.join(".ject-git-source"), value).unwrap();
+        }
+        publish_git_checkout(&winner, &destination).unwrap();
+        publish_git_checkout(&loser, &destination).unwrap();
+        assert_eq!(
+            fs::read_to_string(destination.join(MANIFEST_FILE)).unwrap(),
+            "winner"
+        );
+        assert!(!loser.exists());
+
+        // An incomplete destination is not accepted as a racing winner.
+        fs::remove_file(destination.join(".ject-git-source")).unwrap();
+        fs::create_dir_all(&loser).unwrap();
+        fs::write(loser.join(MANIFEST_FILE), "rejected").unwrap();
+        assert!(publish_git_checkout(&loser, &destination).is_err());
+        assert_eq!(
+            fs::read_to_string(destination.join(MANIFEST_FILE)).unwrap(),
+            "winner"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn loads_manifest_defaults() {
