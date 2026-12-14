@@ -73,3 +73,48 @@ fn runtime_error_preserves_prior_bindings_without_remembering_unreached_signatur
     );
     assert!(out.contains("42\n"), "{out}");
 }
+
+#[test]
+fn inspection_resolves_live_members_without_evaluating_expressions() {
+    let (out, err) = repl("import \"math\" as m\nlet cfg = {ui: {size: 42}}\n:inspect m.gcd\n:type cfg.ui.size\n:inspect cfg.ui.size\n:inspect m.gcd(10, 5)\n:inspect cfg.ui.unknown\n");
+    assert!(out.contains("m.gcd: function = fn("), "{out}");
+    assert!(out.contains("cfg.ui.size: integer = 42"), "{out}");
+    assert!(err.contains("Use a binding or member name"), "{err}");
+    assert!(err.contains("No binding or member matches"), "{err}");
+}
+
+#[test]
+fn inspect_lists_typed_members_and_accepts_literal_selectors_only() {
+    let (out, err) = repl(concat!(
+        "let rows = [{name: \"Ada\", score: 42}]\n",
+        "let info = {\"a.b\": rows}\n",
+        ":inspect rows[0].name\n",
+        ":type info[\"a.b\"][0].score\n",
+        ":members rows[0]\n",
+        ":members rows\n",
+        ":bindings ro\n",
+        ":inspect rows[1]\n",
+        ":inspect rows[0+0]\n",
+        ":inspect info[\"missing\"]\n",
+    ));
+    assert!(out.contains("rows[0].name: string = \"Ada\""), "{out}");
+    assert!(out.contains("info[\"a.b\"][0].score: integer"), "{out}");
+    assert!(
+        out.contains("  \"name\": string\n  \"score\": integer"),
+        "{out}"
+    );
+    assert!(out.contains("  [0]: dictionary"), "{out}");
+    assert!(
+        out.contains("rows: array") && !out.contains("info: dictionary"),
+        "{out}"
+    );
+    assert!(
+        err.contains("No binding or member matches \"rows[1]\""),
+        "{err}"
+    );
+    assert!(err.contains("Use a binding or member name"), "{err}");
+    assert!(
+        err.contains("No binding or member matches \"info["),
+        "{err}"
+    );
+}

@@ -26,7 +26,14 @@ until it returns.
   submission is stored as one history entry.
 - **`:bindings`** lists live names with their runtime types.
 - **`:type NAME`** shows a binding's type, and **`:inspect NAME`** shows a bounded
-  preview without invoking the binding. Long or recursive values are abbreviated.
+  preview without invoking the binding. Use a dotted name like `:inspect math.gcd`
+  to inspect an imported function. Literal array indices and dictionary keys work
+  too: `:inspect rows[0].name` or `:inspect config["retry.count"]`. Calls and
+  computed indices are not evaluated. Long or recursive values are abbreviated.
+- **`:members PATH`** lists up to 24 fields, dictionary keys, or array entries
+  with their runtime types. **`:bindings PREFIX`** narrows the binding list.
+  Tab completion follows nested members, including early array entries, without
+  running the program. The completion index is bounded for large values.
 - **`:reset`** clears the session, not the history.
 - **`:quit`**, **`exit`**, or **Ctrl+D** at an empty prompt exit.
 
@@ -35,3 +42,17 @@ History defaults to `.ject_history` in the current working directory. Set
 history. Submissions beginning with a space are not recorded. Avoid entering
 secrets directly: even with disk history disabled, terminal scrollback can
 retain them.
+
+
+Syntax colors use the terminal palette. Set `NO_COLOR=1` for plain editing.
+
+## Editing a whole submission
+
+Start `ject repl --cell` in a terminal to keep the whole submission editable.
+Enter adds a line while the parser needs more input, and runs the cell once it
+is complete. Use Up and Down to move through a cell's lines, and Tab on an
+empty continuation line to indent. Ctrl+O (or Alt+Enter on terminals that
+forward it) adds a line even when the code is already complete.
+
+The default mode keeps the separate `.. ` prompt for editor integrations that
+expect it. Piped input uses the default behavior with or without `--cell`.

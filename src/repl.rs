@@ -7,17 +7,29 @@ use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
 use rustyline::history::DefaultHistory;
-use rustyline::validate::Validator;
-use rustyline::{CompletionType, Config, Context, Editor, Helper};
+use rustyline::validate::{ValidationContext, ValidationResult, Validator};
+use rustyline::{
+    Cmd, CompletionType, ConditionalEventHandler, Config, Context, Editor, Event, EventContext,
+    EventHandler, Helper, KeyCode, KeyEvent, Modifiers, RepeatCount,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 
-const COMMANDS: &[&str] = &[":bindings", ":help", ":inspect", ":quit", ":reset", ":type"];
+const COMMANDS: &[&str] = &[
+    ":bindings",
+    ":help",
+    ":inspect",
+    ":members",
+    ":quit",
+    ":reset",
+    ":type",
+];
 const KEYWORDS: &[&str] = &[
     "as", "break", "catch", "const", "continue", "do", "else", "elif", "end", "false", "fn", "for",
     "from", "if", "import", "in", "let", "match", "new", "nil", "print", "return", "struct",
@@ -27,14 +39,16 @@ const KEYWORDS: &[&str] = &[
 #[derive(Default)]
 struct BindingInfo {
     kind: String,
-    members: BTreeSet<String>,
 }
 
 #[derive(Default)]
 struct ReplHelper {
     bindings: BTreeMap<String, BindingInfo>,
+    completion_members: BTreeMap<String, BTreeSet<String>>,
     import_names: BTreeSet<String>,
     pending: String,
+    cell_mode: bool,
+    color: bool,
 }
 
 impl ReplHelper {
@@ -48,20 +62,25 @@ impl ReplHelper {
 
     fn update(&mut self, interpreter: &Interpreter) {
         self.bindings.clear();
+        self.completion_members.clear();
+        let mut budget = 8192;
         interpreter.visit_repl_bindings(|name, value| {
-            let members = match value {
-                Value::ModuleObject(m) => m.keys().cloned().collect(),
-                Value::StructInstance { fields, .. } => fields.keys().cloned().collect(),
-                Value::Dictionary(m) => m.borrow().keys().cloned().collect(),
-                _ => BTreeSet::new(),
-            };
             self.bindings.insert(
                 name.into(),
                 BindingInfo {
                     kind: value.type_name().into(),
-                    members,
                 },
             );
+            let mut per_binding = budget.min(128);
+            let initial = per_binding;
+            snapshot_members(
+                name,
+                value,
+                5,
+                &mut per_binding,
+                &mut self.completion_members,
+            );
+            budget -= initial - per_binding;
         });
     }
 
@@ -78,7 +97,14 @@ impl ReplHelper {
             if let Some(prefix) = head
                 .strip_prefix(":type ")
                 .or_else(|| head.strip_prefix(":inspect "))
+                .or_else(|| head.strip_prefix(":members "))
+                .or_else(|| head.strip_prefix(":bindings "))
             {
+                if prefix.contains('.') {
+                    if let Some(matches) = self.member_candidates(before, start) {
+                        return (start, matches);
+                    }
+                }
                 if prefix.chars().all(ident) {
                     return (
                         start,
@@ -151,34 +177,8 @@ impl ReplHelper {
         {
             return (start, Vec::new());
         }
-        if let Some(object) = before[..start].strip_suffix('.') {
-            let object_start = object
-                .char_indices()
-                .rev()
-                .find(|&(_, c)| !ident(c))
-                .map_or(0, |(i, c)| i + c.len_utf8());
-            let name = &object[object_start..];
-            let after_chain = object[..object_start].ends_with('.');
-            let matches = if after_chain {
-                None
-            } else {
-                self.bindings.get(name)
-            };
-            return (
-                start,
-                matches
-                    .into_iter()
-                    .flat_map(|b| b.members.iter())
-                    .filter(|s| {
-                        s.starts_with(prefix)
-                            && s.chars()
-                                .next()
-                                .is_some_and(|c| c.is_alphabetic() || c == '_')
-                            && s.chars().all(ident)
-                    })
-                    .cloned()
-                    .collect(),
-            );
+        if let Some(matches) = self.member_candidates(before, start) {
+            return (start, matches);
         }
         if prefix.is_empty() || prefix.starts_with(|c: char| c.is_numeric()) {
             return (start, Vec::new());
@@ -191,6 +191,99 @@ impl ReplHelper {
             .filter(|n| n.starts_with(prefix))
             .collect();
         (start, names.into_iter().map(str::to_owned).collect())
+    }
+
+    fn member_candidates(&self, before: &str, start: usize) -> Option<Vec<String>> {
+        let ident = |c: char| c == '_' || c.is_alphanumeric();
+        let object = before[..start].strip_suffix('.')?;
+        let object_start = object
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !ident(c) && !matches!(c, '.' | '[' | ']'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let path = &object[object_start..];
+        let prefix = &before[start..];
+        Some(
+            self.completion_members
+                .get(path)
+                .into_iter()
+                .flatten()
+                .filter(|s| s.starts_with(prefix))
+                .cloned()
+                .collect(),
+        )
+    }
+}
+
+fn completion_key(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+fn snapshot_members(
+    path: &str,
+    value: &Value,
+    depth: usize,
+    budget: &mut usize,
+    output: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    use std::collections::HashMap;
+    if depth == 0 || *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+    let mut fields = |map: &HashMap<String, Value>| {
+        let mut keys = BTreeSet::new();
+        const MAX_KEYS: usize = 96;
+        for key in map.keys().filter(|key| completion_key(key)) {
+            if keys.len() < MAX_KEYS || keys.last().is_some_and(|last| key < *last) {
+                keys.insert(key);
+                if keys.len() > MAX_KEYS {
+                    keys.pop_last();
+                }
+            }
+        }
+        if !keys.is_empty() {
+            output.insert(
+                path.to_owned(),
+                keys.iter().map(|name| (*name).clone()).collect(),
+            );
+        }
+        for key in keys {
+            if *budget == 0 {
+                break;
+            }
+            snapshot_members(
+                &format!("{path}.{key}"),
+                &map[key],
+                depth - 1,
+                budget,
+                output,
+            );
+        }
+    };
+    match value {
+        Value::ModuleObject(map) => fields(map),
+        Value::StructInstance { fields: map, .. } => fields(map),
+        Value::Dictionary(map) => fields(&map.borrow()),
+        Value::Array(values) => {
+            for (index, item) in values.borrow().iter().take(24).enumerate() {
+                if *budget == 0 {
+                    break;
+                }
+                snapshot_members(&format!("{path}[{index}]"), item, depth - 1, budget, output);
+            }
+        }
+        Value::UniqueArray(values) => {
+            for (index, item) in values.iter().take(24).enumerate() {
+                if *budget == 0 {
+                    break;
+                }
+                snapshot_members(&format!("{path}[{index}]"), item, depth - 1, budget, output);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -233,24 +326,119 @@ impl Hinter for ReplHelper {
     }
 }
 impl Highlighter for ReplHelper {
+    fn highlight<'h>(&self, line: &'h str, _pos: usize) -> Cow<'h, str> {
+        if self.color && line.len() <= 4096 {
+            return Cow::Owned(color_source(line));
+        }
+        Cow::Borrowed(line)
+    }
+
+    fn highlight_char(&self, line: &str, _pos: usize) -> bool {
+        self.color && line.len() <= 4096
+    }
+
     fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
-        if env::var_os("NO_COLOR").is_some() {
+        if !self.color {
             Cow::Borrowed(hint)
         } else {
             Cow::Owned(format!("\x1b[2m{hint}\x1b[0m"))
         }
     }
 }
-impl Validator for ReplHelper {}
+fn color_source(line: &str) -> String {
+    use crate::lexer::Token::*;
+    let offsets: Vec<_> = line
+        .char_indices()
+        .map(|(byte, _)| byte)
+        .chain(std::iter::once(line.len()))
+        .collect();
+    let mut lexer = Lexer::new(line);
+    let mut output = std::string::String::with_capacity(line.len());
+    let mut previous = 0;
+    loop {
+        let token = lexer.next_token();
+        if token.token == Eof {
+            break;
+        }
+        let start = offsets[token.position.position];
+        let end = offsets
+            .get(lexer.cursor_char_offset())
+            .copied()
+            .unwrap_or(line.len());
+        let color = match token.token {
+            String(_) | InterpolatedString(_) | UnterminatedString => "\x1b[32m",
+            Integer(_) | Float(_) | True | False | Nil => "\x1b[33m",
+            Fn | Lambda | End | Let | Const | If | Else | ElseIf | Then | While | For | Do | In
+            | Return | Throw | Break | Continue | Try | Catch | Import | Export | From | As
+            | Match | When | Struct | New | To => "\x1b[36m",
+            Invalid(_) | InvalidNumber(_) => "\x1b[31m",
+            UnterminatedComment => "\x1b[2m",
+            _ => "",
+        };
+        output.push_str(&line[previous..start]);
+        output.push_str(color);
+        output.push_str(&line[start..end]);
+        if !color.is_empty() {
+            output.push_str("\x1b[0m");
+        }
+        previous = end;
+    }
+    output.push_str(&line[previous..]);
+    output
+}
+
+impl Validator for ReplHelper {
+    fn validate(&self, context: &mut ValidationContext<'_>) -> rustyline::Result<ValidationResult> {
+        let input = context.input();
+        if self.cell_mode && input.len() <= 256 * 1024 && !input.trim_start().starts_with(':') {
+            let tokens = Lexer::new(input)
+                .tokenize_with_positions()
+                .into_iter()
+                .map(|token| (token.token, token.position))
+                .collect();
+            if matches!(Parser::new(tokens).parse_interactive(), Ok(None)) {
+                return Ok(ValidationResult::Incomplete);
+            }
+        }
+        Ok(ValidationResult::Valid(None))
+    }
+}
 impl Helper for ReplHelper {}
+
+struct IndentCell;
+
+impl ConditionalEventHandler for IndentCell {
+    fn handle(&self, _: &Event, _: RepeatCount, _: bool, ctx: &EventContext<'_>) -> Option<Cmd> {
+        let before = ctx.line().get(..ctx.pos())?;
+        let (prefix, indent) = before.rsplit_once('\n')?;
+        if !indent.chars().all(|c| c == ' ') {
+            return None;
+        }
+        let tokens = Lexer::new(prefix).tokenize_with_positions();
+        use crate::lexer::Token;
+        if tokens.iter().any(|token| {
+            matches!(
+                token.token,
+                Token::UnterminatedString | Token::UnterminatedComment
+            )
+        }) {
+            return None;
+        }
+        Some(Cmd::Insert(1, " ".repeat(4 - indent.len() % 4)))
+    }
+}
 
 type PositionedTokens = Vec<(crate::lexer::Token, crate::lexer::SourcePosition)>;
 
-pub(crate) fn run() {
+pub(crate) fn run(edit_cells: bool) {
+    let cell_mode = edit_cells && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     println!("Ject REPL - version {}", env!("CARGO_PKG_VERSION"));
     println!(
         "Tab completes, Up recalls history, :help lists commands. Ctrl+C cancels; Ctrl+D exits.\n"
     );
+    if cell_mode {
+        println!("Cell editing: use the arrow keys to revise earlier lines before submitting.\n");
+    }
     let cwd = env::current_dir().ok();
     if let Some(cwd) = &cwd {
         super::prepare_native_for_execution(cwd);
@@ -279,7 +467,24 @@ pub(crate) fn run() {
             return;
         }
     };
-    let mut helper = ReplHelper::default();
+    if cell_mode {
+        editor.bind_sequence(KeyEvent::ctrl('O'), Cmd::Newline);
+        editor.bind_sequence(KeyEvent(KeyCode::Enter, Modifiers::ALT), Cmd::Newline);
+        editor.bind_sequence(
+            KeyEvent(KeyCode::Tab, Modifiers::NONE),
+            EventHandler::Conditional(Box::new(IndentCell)),
+        );
+        #[cfg(windows)]
+        editor.bind_sequence(
+            KeyEvent::ctrl('I'),
+            EventHandler::Conditional(Box::new(IndentCell)),
+        );
+    }
+    let mut helper = ReplHelper {
+        cell_mode,
+        color: env::var_os("NO_COLOR").is_none(),
+        ..ReplHelper::default()
+    };
     helper.load_imports(&interpreter);
     editor.set_helper(Some(helper));
 
@@ -382,38 +587,172 @@ pub(crate) fn run() {
     }
 }
 
+const INSPECTION_USAGE: &str =
+    "Use a binding or member name, for example :inspect math.gcd or :inspect rows[0].name";
+
 fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &Interpreter) {
-    match line {
-        ":help" => println!(":bindings         List names and runtime types\n:type NAME        Show the runtime type of a binding\n:inspect NAME     Preview a binding without evaluating code\n:reset            Start a fresh session\n:quit             Exit the REPL"),
+    let (action, path) = line
+        .split_once(char::is_whitespace)
+        .map_or((line, ""), |(verb, rest)| (verb, rest.trim()));
+    match action {
+        ":help" => println!(
+            ":bindings [PREFIX]   List names and runtime types
+:type PATH           Show the runtime type of a binding or member
+:inspect PATH        Preview a value without evaluating code
+:members PATH        List fields, keys, or array entries with runtime types
+:reset               Start a fresh session
+:quit                Exit the REPL"
+        ),
         ":bindings" => {
-            for (name, info) in bindings {
+            let mut list = bindings
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .peekable();
+            if list.peek().is_none() {
+                println!("No bindings match {path:?}");
+            }
+            for (name, info) in list {
                 println!("{name}: {}", info.kind);
             }
         }
-        ":type" => eprintln!("Usage: :type NAME"),
-        ":inspect" => eprintln!("Usage: :inspect NAME"),
-        other if other.starts_with(":inspect ") => {
-            let name = other[9..].trim();
+        ":inspect" | ":type" | ":members" if path.is_empty() => {
+            eprintln!("Usage: {action} NAME[.MEMBER][INDEX]");
+        }
+        ":inspect" | ":type" | ":members" => {
+            let Some((root, parts)) = parse_inspect_path(path) else {
+                eprintln!("{INSPECTION_USAGE}");
+                return;
+            };
             let mut found = false;
             interpreter.visit_repl_bindings(|candidate, value| {
-                if candidate == name {
-                    println!("{name}: {} = {}", value.type_name(), preview(value));
-                    found = true;
+                if candidate == root {
+                    found = inspect_path(path, value, &parts, action);
                 }
             });
             if !found {
-                eprintln!("No binding named {name:?}");
-            }
-        }
-        other if other.starts_with(":type ") => {
-            let name = other[6..].trim();
-            if let Some(info) = bindings.get(name) {
-                println!("{name}: {}", info.kind);
-            } else {
-                eprintln!("No binding named {name:?}");
+                if parts.is_empty() {
+                    eprintln!("No binding named {path:?}");
+                } else {
+                    eprintln!("No binding or member matches {path:?}");
+                }
             }
         }
         _ => eprintln!("Unknown REPL command. Try :help."),
+    }
+}
+
+enum InspectPart {
+    Field(String),
+    Index(usize),
+}
+
+/// Deliberately parse only a binding and literal selectors, not Ject expressions.
+fn parse_inspect_path(path: &str) -> Option<(String, Vec<InspectPart>)> {
+    use crate::lexer::Token;
+    if path.len() > 4096 {
+        return None;
+    }
+    let mut tokens = Lexer::new(path).tokenize().into_iter();
+    let Token::Identifier(root) = tokens.next()? else {
+        return None;
+    };
+    let mut parts = Vec::new();
+    loop {
+        let token = tokens.next()?;
+        if token == Token::Eof {
+            return Some((root, parts));
+        }
+        if parts.len() >= 16 {
+            return None;
+        }
+        let part = match token {
+            Token::Dot => match tokens.next()? {
+                Token::Identifier(name) => InspectPart::Field(name),
+                _ => return None,
+            },
+            Token::LeftBracket => {
+                let part = match tokens.next()? {
+                    Token::Integer(index) => InspectPart::Index(index.try_into().ok()?),
+                    Token::String(key) => InspectPart::Field(key),
+                    _ => return None,
+                };
+                if tokens.next()? != Token::RightBracket {
+                    return None;
+                }
+                part
+            }
+            _ => return None,
+        };
+        parts.push(part);
+    }
+}
+
+fn inspect_path(display: &str, value: &Value, path: &[InspectPart], action: &str) -> bool {
+    let Some((part, rest)) = path.split_first() else {
+        match action {
+            ":members" => list_members(display, value),
+            ":inspect" => println!("{display}: {} = {}", value.type_name(), preview(value)),
+            _ => println!("{display}: {}", value.type_name()),
+        }
+        return true;
+    };
+    let visit = |child: &Value| inspect_path(display, child, rest, action);
+    match (part, value) {
+        (InspectPart::Field(name), Value::ModuleObject(m)) => m.get(name).is_some_and(visit),
+        (InspectPart::Field(name), Value::StructInstance { fields, .. }) => {
+            fields.get(name).is_some_and(visit)
+        }
+        (InspectPart::Field(name), Value::Dictionary(m)) => m.borrow().get(name).is_some_and(visit),
+        (InspectPart::Index(index), Value::Array(values)) => {
+            values.borrow().get(*index).is_some_and(visit)
+        }
+        (InspectPart::Index(index), Value::UniqueArray(values)) => {
+            values.get(*index).is_some_and(visit)
+        }
+        _ => false,
+    }
+}
+
+fn list_members(display: &str, value: &Value) {
+    use std::collections::HashMap;
+    const MAX_MEMBERS: usize = 24;
+    let fields = |map: &HashMap<String, Value>| {
+        let mut keys = BTreeSet::new();
+        for key in map.keys() {
+            if keys.len() < MAX_MEMBERS || keys.last().is_some_and(|last| key < *last) {
+                keys.insert(key);
+                if keys.len() > MAX_MEMBERS {
+                    keys.pop_last();
+                }
+            }
+        }
+        for key in keys {
+            let prefix: String = key.chars().take(96).collect();
+            let ellipsis = if prefix.len() < key.len() { "…" } else { "" };
+            println!("  {prefix:?}{ellipsis}: {}", map[key].type_name());
+        }
+        map.len()
+    };
+    let indices = |values: &[Value]| {
+        for (index, item) in values.iter().take(MAX_MEMBERS).enumerate() {
+            println!("  [{index}]: {}", item.type_name());
+        }
+        values.len()
+    };
+    let count = match value {
+        Value::ModuleObject(exports) => fields(exports),
+        Value::StructInstance {
+            fields: members, ..
+        } => fields(members),
+        Value::Dictionary(map) => fields(&map.borrow()),
+        Value::Array(values) => indices(&values.borrow()),
+        Value::UniqueArray(values) => indices(values),
+        _ => 0,
+    };
+    if count == 0 {
+        println!("{display}: {} (no members)", value.type_name());
+    } else if count > MAX_MEMBERS {
+        println!("  … {} more", count - MAX_MEMBERS);
     }
 }
 
@@ -578,6 +917,42 @@ fn preview(value: &Value) -> String {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn colors_keep_unicode_source_and_comment_bytes_unchanged() {
+        let code = "let café = \"🫖\" # trailing 41";
+        assert_eq!(
+            color_source(code),
+            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m # trailing 41"
+        );
+    }
+
+    #[test]
+    fn colorizing_partial_input_does_not_change_any_source_bytes() {
+        for source in [
+            r#"import {PI, sin} from "math""#,
+            "#* unfinished",
+            "fn naïve(🫖)\nend",
+            r#"let a = "escaped \" quote\n""#,
+            "point.x + [1, 2][0]",
+            "# comment\r\n42",
+            "let x = @",
+            r#""""""#,
+        ] {
+            for (end, _) in source
+                .char_indices()
+                .chain(std::iter::once((source.len(), ' ')))
+            {
+                let prefix = &source[..end];
+                let visible = [
+                    "\x1b[0m", "\x1b[2m", "\x1b[31m", "\x1b[32m", "\x1b[33m", "\x1b[36m",
+                ]
+                .into_iter()
+                .fold(color_source(prefix), |s, ansi| s.replace(ansi, ""));
+                assert_eq!(visible, prefix);
+            }
+        }
+    }
 
     #[test]
     fn previews_quote_control_characters_and_bound_cycles() {

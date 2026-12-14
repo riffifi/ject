@@ -13,14 +13,14 @@ import time
 
 
 class Session:
-    def __init__(self, executable, root):
+    def __init__(self, executable, root, *flags):
         self.pid, self.fd = pty.fork()
         self.pending = b""
         if self.pid == 0:
             try:
                 os.chdir(root)
                 os.environ.update(TERM="xterm-256color", JECT_REPL_HISTORY="history")
-                os.execv(executable, [executable, "repl"])
+                os.execv(executable, [executable, "repl", *flags])
             except OSError as exc:
                 print(exc, file=sys.stderr, flush=True)
                 os._exit(127)
@@ -107,10 +107,21 @@ def main(executable):
             repl.prompt()
             repl.send("m.gcd(84, 42)\r")
             repl.result(42)
+            repl.send(":inspect m.gc\t\r")
+            repl.expect(rb"m.gcd: function = fn")
+            repl.prompt()
             repl.send('import {value} from "ans\t\r')
             repl.prompt()
             repl.send("value\r")
             repl.result(42)
+            repl.send('let records = [{nested: {answer: 42}}]\r')
+            repl.prompt()
+            repl.send(":inspect records[0].nested.an\t\r")
+            repl.expect(rb"records\[0\]\.nested\.answer: integer = 42\r\n")
+            repl.prompt()
+            repl.send(":members records[0].nested\r")
+            repl.expect(rb'"answer": integer')
+            repl.prompt()
             repl.send("let point = {latitude:42}\r")
             repl.prompt()
             repl.send("point.lat\t\r")
@@ -145,7 +156,20 @@ def main(executable):
             repl.send("\x1b[A\r")
             repl.result(42)
             repl.finish()
-    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, and history passed.")
+        with Session(executable, root, "--cell") as repl:
+            repl.send("fn cancelled()\r\treturn 100\x03")
+            repl.expect(rb"\^C")
+            repl.prompt()
+            # Edit the body after pressing Enter, then submit all three lines.
+            repl.send("fn revised()\r\treturn 4\r\x1b[A\x05\x7f9\x1b[Bend\r")
+            repl.prompt()
+            repl.send("revised()\r")
+            repl.result(9)
+            # Ctrl+O starts another row even though this declaration is complete.
+            repl.send("let bonus = 40\x0fbonus + 2\r")
+            repl.result(42)
+            repl.finish()
+    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, and whole-cell editing passed.")
 
 
 if __name__ == "__main__":
