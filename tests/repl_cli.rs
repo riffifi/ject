@@ -47,6 +47,27 @@ fn repl_in(source: &str, cwd: &std::path::Path) -> (String, String) {
 }
 
 #[test]
+fn targeted_help_explains_commands_without_dispatching_them() {
+    let (out, err) = repl(concat!(
+        "let keep = 42\n",
+        ":help\n",
+        ":help :restore\n",
+        ":help reset\n",
+        ":help keys\n",
+        ":help nonsuch\n",
+        "keep\n"
+    ));
+    assert!(err.contains("Unknown help topic"), "{err}");
+    assert!(out.contains("Type :help COMMAND for examples"), "{out}");
+    assert!(out.contains("Usage: :restore PATH"), "{out}");
+    assert!(out.contains("may repeat side effects"), "{out}");
+    assert!(out.contains("Usage: :reset"), "{out}");
+    assert!(!out.contains("Session reset."), "{out}");
+    assert!(out.contains("Ctrl+O / Alt+Enter add a line"), "{out}");
+    assert!(output_lines(&out).any(|line| line == "42"), "{out}");
+}
+
+#[test]
 fn multiline_is_parser_driven_and_definitions_are_persistent() {
     let (out, err) = repl("fn inc(x)\n\n# blank lines are legal\nreturn x+1\nend\ninc(41)\n1 +\n2\n(\n40+2\n)\n:type inc\nexit\n");
     assert!(err.is_empty(), "{err}");
