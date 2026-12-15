@@ -20,8 +20,11 @@ until it returns.
 
 - **Tab** completes keywords, live names, standard modules and installed
   dependency names after `import "`, plus exports and fields of bound objects.
-  Right Arrow at the end of the line accepts a unique inline suggestion.
-  Comments and ordinary strings are left alone.
+  For a local module, type `import "./` or `import {name} from "../` and
+  press Tab to complete directories and `.ject` files. Local paths are
+  relative to the directory where you opened the REPL. Tab never loads the
+  module. Right Arrow at the end of the line accepts a unique inline
+  suggestion for names. Comments and ordinary strings are left alone.
 - **`:imports [PREFIX]`** lists copyable import statements for standard modules
   and dependency names resolved for this session, without loading those modules.
   For example, `:imports ma` finds `import "math"`. Tab completes the prefix

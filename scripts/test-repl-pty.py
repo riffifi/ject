@@ -138,6 +138,10 @@ def project_workflow(executable, project):
         repl.fresh_prompt()
         repl.send("computed - 42\r")
         repl.result(42)
+        repl.send('import "../exa\tim\t as helper\r')
+        repl.prompt()
+        repl.send("40 + helper.offset\r")
+        repl.result(42)
         repl.finish()
 
 
@@ -162,6 +166,10 @@ def main(executable):
         (samples / "script Résultat file.ject").write_text(
             "fn from_file() return récital + 1 end\n", encoding="utf-8"
         )
+        (samples / "import résumé $ local.ject").write_text(
+            "export const offset = 2\n", encoding="utf-8"
+        )
+        (samples / "import readme.txt").write_text("not a Ject source file", encoding="utf-8")
         with Session(executable, root) as repl:
             repl.send(":impo\t ans\t\r")
             repl.expect(rb'  import "answer"\r\n')
@@ -176,6 +184,10 @@ def main(executable):
             repl.expect(rb'Loaded "examples spaced/script [^"]+ file\.ject"\.')
             repl.prompt()
             repl.send("from_file()\r")
+            repl.result(42)
+            repl.send('import {offset} from "./exa\tim\t\r')
+            repl.prompt()
+            repl.send("40 + offset\r")
             repl.result(42)
             repl.send("réc\t + 1\r")
             repl.result(42)
@@ -319,7 +331,7 @@ def main(executable):
             repl.result(42)
             repl.finish()
         project_workflow(executable, project)
-    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, safe history recall, crash recovery, and project export/check/load/restore passed.")
+    print("REPL PTY: Unicode hints and Tab, import (named and local) and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, safe history recall, crash recovery, and project export/check/load/restore passed.")
 
 
 if __name__ == "__main__":

@@ -98,7 +98,7 @@ impl ReplHelper {
         });
     }
 
-    fn candidates(&self, before: &str) -> (usize, Vec<String>) {
+    fn candidates(&self, before: &str, complete_import_paths: bool) -> (usize, Vec<String>) {
         let ident = |c: char| c == '_' || c.is_alphanumeric();
         let start = before
             .char_indices()
@@ -176,6 +176,11 @@ impl ReplHelper {
                 let local_offset = source.len() - before.len();
                 if name_start >= local_offset && name_start <= source.len() {
                     let prefix = &source[name_start..];
+                    if complete_import_paths
+                        && (prefix.starts_with("./") || prefix.starts_with("../"))
+                    {
+                        return (name_start - local_offset, import_path_candidates(prefix));
+                    }
                     if prefix
                         .chars()
                         .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
@@ -329,7 +334,7 @@ impl Completer for ReplHelper {
                 before.len() - argument.len(),
                 path_candidates(argument, directories_only),
             ),
-            None => self.candidates(before),
+            None => self.candidates(before, pos == line.len()),
         };
         Ok((
             start,
@@ -359,8 +364,6 @@ fn path_completion_argument(line: &str) -> Option<(&str, bool)> {
 }
 
 fn path_candidates(argument: &str, directories_only: bool) -> Vec<String> {
-    const MAX_ENTRIES: usize = 4096;
-    const MAX_MATCHES: usize = 64;
     if argument.len() > 4096 {
         return Vec::new();
     }
@@ -377,6 +380,68 @@ fn path_candidates(argument: &str, directories_only: bool) -> Vec<String> {
     } else {
         argument
     };
+    let mode = if directories_only {
+        PathMode::Directories
+    } else {
+        PathMode::All
+    };
+    filesystem_candidates(argument, mode)
+        .into_iter()
+        .map(|(mut path, is_directory)| {
+            if quoted || path.starts_with('"') || path.trim() != path {
+                path = serde_json::to_string(&path).expect("a path string is serializable");
+                if is_directory {
+                    path.pop(); // Leave room to complete another component.
+                }
+            }
+            path
+        })
+        .collect()
+}
+
+fn import_path_candidates(prefix: &str) -> Vec<String> {
+    use crate::lexer::Token;
+
+    if prefix.len() > 4096 {
+        return Vec::new();
+    }
+    // Decode using Ject rather than JSON: for example, dollar signs are escaped
+    // to prevent interpolation in a generated module specifier.
+    let quoted = format!("\"{prefix}\"");
+    let tokens = Lexer::new(&quoted).tokenize_with_positions();
+    let [literal, end] = tokens.as_slice() else {
+        return Vec::new();
+    };
+    let (Token::String(path), Token::Eof) = (&literal.token, &end.token) else {
+        return Vec::new();
+    };
+    filesystem_candidates(path, PathMode::JectSources)
+        .into_iter()
+        .map(|(path, is_directory)| {
+            let mut escaped = String::new();
+            for ch in path.chars() {
+                if matches!(ch, '\\' | '"' | '$') {
+                    escaped.push('\\');
+                }
+                escaped.push(ch);
+            }
+            if !is_directory {
+                escaped.push('"');
+            }
+            escaped
+        })
+        .collect()
+}
+
+enum PathMode {
+    All,
+    Directories,
+    JectSources,
+}
+
+fn filesystem_candidates(argument: &str, mode: PathMode) -> Vec<(String, bool)> {
+    const MAX_ENTRIES: usize = 4096;
+    const MAX_MATCHES: usize = 64;
     if argument.chars().any(unsafe_path_character) {
         return Vec::new();
     }
@@ -427,16 +492,14 @@ fn path_candidates(argument: &str, directories_only: bool) -> Vec<String> {
         let mut path = format!("{directory}{name}");
         if kind.is_dir() {
             path.push(separator);
-        } else if directories_only || !kind.is_file() {
+        } else if matches!(mode, PathMode::Directories)
+            || !kind.is_file()
+            || (matches!(mode, PathMode::JectSources)
+                && Path::new(&name).extension() != Some(std::ffi::OsStr::new("ject")))
+        {
             continue;
         }
-        if quoted || path.starts_with('"') || path.trim() != path {
-            path = serde_json::to_string(&path).expect("a path string is serializable");
-            if kind.is_dir() {
-                path.pop(); // Leave room to complete another component.
-            }
-        }
-        candidates.push(path);
+        candidates.push((path, kind.is_dir()));
         if candidates.len() == MAX_MATCHES {
             break;
         }
@@ -460,7 +523,7 @@ impl Hinter for ReplHelper {
         if pos != line.len() || line.trim().is_empty() || line.len() + self.pending.len() > 4096 {
             return None;
         }
-        let (start, candidates) = self.candidates(line);
+        let (start, candidates) = self.candidates(line, false);
         match candidates.as_slice() {
             [candidate] if start < pos => candidate
                 .strip_prefix(&line[start..])
@@ -1703,6 +1766,11 @@ mod tests {
         );
         assert!(path_candidates(&files[0], false).is_empty());
         assert_eq!(path_candidates(input, false).len(), 2);
+        let source_only = filesystem_candidates(prefix.to_str().unwrap(), PathMode::JectSources);
+        assert!(matches!(source_only.as_slice(), [(_, true)]));
+        let with_leaf = directory.join("script");
+        let matches = filesystem_candidates(with_leaf.to_str().unwrap(), PathMode::JectSources);
+        assert_eq!(matches, vec![(file.to_str().unwrap().to_string(), false)]);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(
             path_completion_argument(":save 3,2,1  so"),
