@@ -150,6 +150,48 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn import_discovery_works_from_a_project_subdirectory_without_loading_modules() {
+    let root = Scratch::new();
+    let app = root.0.join("app");
+    let dep = root.0.join("dep");
+    let nested = app.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir(&dep).unwrap();
+    std::fs::write(
+        app.join("Ject.toml"),
+        "[package]\nname = \"app\"\nentry = \"main.ject\"\n[dependencies]\nanswer-lib = { path = \"../dep\" }\n",
+    )
+    .unwrap();
+    std::fs::write(app.join("main.ject"), "").unwrap();
+    std::fs::write(
+        dep.join("Ject.toml"),
+        "[package]\nname = \"answer-lib\"\nentry = \"lib.ject\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("lib.ject"),
+        "print \"module loaded\"\nexport const answer = 42\n",
+    )
+    .unwrap();
+    let (out, err) = repl_in(
+        ":imports ans\n:imports ma\n:imports missing\n:reset\n:imports ans\nimport {answer} from \"answer-lib\"\nanswer\nexit\n",
+        &nested,
+    );
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(out.matches("  import \"answer-lib\"\n").count(), 2, "{out}");
+    assert!(out.contains("  import \"math\"\n"), "{out}");
+    assert!(out.contains("No named imports match \"missing\"."), "{out}");
+    assert_eq!(out.matches("module loaded\n").count(), 1, "{out}");
+    assert!(out.contains("module loaded\n>> 42\n"), "{out}");
+    let (outside, err) = repl_in(":imports ans\nexit\n", &root.0);
+    assert!(err.is_empty(), "{err}");
+    assert!(
+        outside.contains("No named imports match \"ans\"."),
+        "{outside}"
+    );
+}
+
+#[test]
 fn journal_replays_multiline_cells_and_ignores_truncated_final_record() {
     let root = Scratch::new();
     let (out, err) = repl_in(

@@ -30,6 +30,7 @@ const COMMANDS: &[&str] = &[
     ":edit",
     ":help",
     ":history",
+    ":imports",
     ":inspect",
     ":members",
     ":quit",
@@ -104,6 +105,17 @@ impl ReplHelper {
         let prefix = &before[start..];
         let head = before.trim_start();
         if self.pending.is_empty() && head.starts_with(':') {
+            if let Some(raw) = head.strip_prefix(":imports ") {
+                let prefix = raw.trim_start();
+                return (
+                    before.len() - prefix.len(),
+                    self.import_names
+                        .iter()
+                        .filter(|name| name.starts_with(prefix))
+                        .cloned()
+                        .collect(),
+                );
+            }
             if let Some(prefix) = head
                 .strip_prefix(":type ")
                 .or_else(|| head.strip_prefix(":inspect "))
@@ -539,6 +551,10 @@ pub(crate) fn run(edit_cells: bool) {
                             .map_or((trimmed, ""), |(verb, rest)| (verb, rest.trim()));
                         match (verb, arg) {
                             (":history", query) => show_history(editor.history(), query),
+                            (":imports", prefix) => show_imports(
+                                &editor.helper().expect("installed REPL helper").import_names,
+                                prefix,
+                            ),
                             (":edit", _) if !terminal => {
                                 eprintln!(":edit needs an interactive terminal.");
                             }
@@ -687,6 +703,24 @@ pub(crate) fn run(edit_cells: bool) {
 
 const HISTORY_RESULTS: usize = 20;
 const HISTORY_PREVIEW_CHARS: usize = 80;
+
+fn show_imports(names: &BTreeSet<String>, prefix: &str) {
+    const LIMIT: usize = 40;
+    let mut matching = names
+        .iter()
+        .filter(|name| name.starts_with(prefix))
+        .peekable();
+    if matching.peek().is_none() {
+        println!("No named imports match {prefix:?}.");
+        return;
+    }
+    for name in matching.by_ref().take(LIMIT) {
+        println!("  import {name:?}");
+    }
+    if matching.next().is_some() {
+        println!("Showing the first {LIMIT} matches; narrow with :imports PREFIX.");
+    }
+}
 
 fn show_history(history: &DefaultHistory, query: &str) {
     let mut shown = 0;
@@ -841,6 +875,7 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
 :type PATH           Show the runtime type of a binding or member
 :inspect PATH        Preview a value without evaluating code
 :members PATH        List fields, keys, or array entries with runtime types
+:imports [PREFIX]    Find standard and project imports without loading code
 :history [TEXT]      Find earlier submissions, newest first
 :edit NUMBER         Open a history entry for editing without running it
 :save NUMBERS PATH   Write selected history cells to a new source file

@@ -22,6 +22,11 @@ until it returns.
   dependency names after `import "`, plus exports and fields of bound objects.
   Right Arrow at the end of the line accepts a unique inline suggestion.
   Comments and ordinary strings are left alone.
+- **`:imports [PREFIX]`** lists copyable import statements for standard modules
+  and dependency names resolved for this session, without loading those modules.
+  For example, `:imports ma` finds `import "math"`. Tab completes the prefix
+  too. Relative files aren't listed, and native trust rules still apply when
+  you actually import a module.
 - **Up/Down** browse history; **Ctrl+R** searches it. A completed multiline
   submission is stored as one history entry.
 - **`:history [TEXT]`** shows the newest 20 matching history entries. The

@@ -101,6 +101,9 @@ def main(executable):
         )
         (package / "lib.ject").write_text("export const value = 42\n", encoding="utf-8")
         with Session(executable, root) as repl:
+            repl.send(":impo\t ans\t\r")
+            repl.expect(rb'  import "answer"\r\n')
+            repl.prompt()
             repl.send("let récital = 41\r")
             repl.prompt()
             repl.send("réc\t + 1\r")
