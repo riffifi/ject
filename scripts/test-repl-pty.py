@@ -111,6 +111,9 @@ def main(executable):
             repl.prompt()
             repl.send("let récital = 41\r")
             repl.prompt()
+            repl.send(':che\t "exa\tsc\t\r')
+            repl.expect(rb'Checked "examples spaced/script [^"]+ file\.ject"\. Nothing ran\.')
+            repl.prompt()
             # Complete a directory, then a Unicode source path in one quoted argument.
             repl.send(':loa\t "exa\tsc\t\r')
             repl.expect(rb'Loaded "examples spaced/script [^"]+ file\.ject"\.')

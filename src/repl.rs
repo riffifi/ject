@@ -27,6 +27,7 @@ use journal::{Journal, SavedSession, MAX_CELL_BYTES};
 
 const COMMANDS: &[&str] = &[
     ":bindings",
+    ":check",
     ":edit",
     ":help",
     ":history",
@@ -347,7 +348,7 @@ fn path_completion_argument(line: &str) -> Option<(&str, bool)> {
     let (verb, rest) = line.trim_start().split_once(char::is_whitespace)?;
     let rest = rest.trim_start();
     match verb {
-        ":load" | ":restore" => Some((rest, false)),
+        ":check" | ":load" | ":restore" => Some((rest, false)),
         ":record" => Some((rest, true)),
         ":save" => {
             let (_, path) = rest.split_once(char::is_whitespace)?;
@@ -684,6 +685,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 &editor.helper().expect("installed REPL helper").import_names,
                                 prefix,
                             ),
+                            (":check", arg) => check_cell(arg, &linter, &renderer),
                             (":load", arg) => {
                                 interrupt.store(false, Ordering::Relaxed);
                                 if let Some((source, outcome)) = load_cell(
@@ -1049,6 +1051,7 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
 :show NUMBER         Read a history cell with line numbers, without running it
 :edit NUMBER         Open a history entry for editing without running it
 :save NUMBERS PATH   Write selected history cells to a new source file
+:check PATH          Check source against live bindings without running it
 :load PATH           Evaluate trusted source as one cell in the live session
 :record PATH         Save each successful cell to a new journal\n:restore PATH        Replay a journal in a fresh session (runs its code)\n:stop                Finish recording\n:reset               Start a fresh session
 :quit                Exit the REPL"
@@ -1235,18 +1238,23 @@ fn read_cell_file(path: &Path) -> Result<String, String> {
         .read_to_end(&mut source)
         .map_err(|error| error.to_string())?;
     if source.len() > MAX_CELL_BYTES {
-        return Err("source exceeds 256 KiB; run it with ject PATH instead".into());
+        return Err("source exceeds 256 KiB; use the standalone CLI instead".into());
     }
     String::from_utf8(source).map_err(|_| "source is not valid UTF-8".into())
 }
 
-fn load_cell(
+struct SourceFile {
+    path: PathBuf,
+    source: String,
+    tokens: PositionedTokens,
+    statements: Vec<ject::ast::Stmt>,
+}
+
+fn parse_source_file(
     argument: &str,
-    interpreter: &mut Interpreter,
-    linter: &mut Linter,
+    action: &str,
     renderer: &diagnostic::DiagnosticRenderer,
-    interrupt: &AtomicBool,
-) -> Option<(String, EvalOutcome)> {
+) -> Option<SourceFile> {
     let (path, source) = match command_path(argument).and_then(|path| {
         read_cell_file(&path)
             .map(|source| (path.clone(), source))
@@ -1254,7 +1262,7 @@ fn load_cell(
     }) {
         Ok(cell) => cell,
         Err(error) => {
-            eprintln!("Cannot load source: {error}");
+            eprintln!("Cannot {action} source: {error}");
             return None;
         }
     };
@@ -1266,7 +1274,7 @@ fn load_cell(
     let statements = match Parser::new(tokens.clone()).parse_interactive() {
         Ok(Some(statements)) if !statements.is_empty() => statements,
         Ok(_) => {
-            eprintln!("Cannot load {path:?}: incomplete or empty source. Nothing ran.");
+            eprintln!("Cannot {action} {path:?}: incomplete or empty source. Nothing ran.");
             return None;
         }
         Err(error) => {
@@ -1275,6 +1283,52 @@ fn load_cell(
             return None;
         }
     };
+    Some(SourceFile {
+        path,
+        source,
+        tokens,
+        statements,
+    })
+}
+
+fn check_cell(argument: &str, linter: &Linter, renderer: &diagnostic::DiagnosticRenderer) {
+    let Some(SourceFile {
+        path,
+        source,
+        tokens,
+        statements,
+    }) = parse_source_file(argument, "check", renderer)
+    else {
+        return;
+    };
+    let mut snapshot = linter
+        .clone()
+        .with_tokens_and_source(tokens, source.clone());
+    let (diagnostics, has_errors) = snapshot.lint_repl(&statements);
+    let filename = format!("{path:?}");
+    for diagnostic in &diagnostics {
+        renderer.render(diagnostic, Some(&filename), Some(&source));
+    }
+    if has_errors {
+        eprintln!("Check failed for {path:?}. Nothing ran.");
+    } else {
+        println!("Checked {path:?}. Nothing ran.");
+    }
+}
+
+fn load_cell(
+    argument: &str,
+    interpreter: &mut Interpreter,
+    linter: &mut Linter,
+    renderer: &diagnostic::DiagnosticRenderer,
+    interrupt: &AtomicBool,
+) -> Option<(String, EvalOutcome)> {
+    let SourceFile {
+        path,
+        source,
+        tokens,
+        statements,
+    } = parse_source_file(argument, "load", renderer)?;
     if interrupt.load(Ordering::Relaxed) {
         eprintln!("Load cancelled. Nothing ran.");
         return None;

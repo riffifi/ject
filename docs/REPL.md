@@ -79,6 +79,11 @@ expect it. Piped input uses the default behavior with or without `--cell`.
 
 ## Save and resume experiments
 
+Use **`:check PATH`** to check syntax and names against the current REPL
+session before running a file. It reports source locations but does not run
+code, initialize imports, or add names to the session. It does not predict
+runtime errors. For example, try `:check "my scratch.ject"` before `:load`.
+
 Use **`:load PATH`** to run a trusted Ject source file as one cell inside the
 live session, not as a separate process. For example, `:load "my scratch.ject"`
 loads a file you exported with `:save`. Its definitions stay available and can
@@ -89,7 +94,7 @@ effects are not undone. Source files must be UTF-8 and at most 256 KiB. Loaded
 source is not added to history; if you opt in to recording, successful loads
 are recorded by value as cells, not by file path.
 
-Press Tab after a path prefix to complete files for `:load` and `:restore`,
+Press Tab after a path prefix to complete files for `:check`, `:load`, and `:restore`,
 or directories for `:save` and `:record`. Paths can contain spaces. A leading
 double quote starts a JSON-quoted path; directory completion keeps that quote
 open so you can finish completing the next component. Tab never loads a file.

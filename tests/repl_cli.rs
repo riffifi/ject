@@ -273,6 +273,47 @@ fn runtime_error_stops_recording_before_the_session_can_diverge() {
 }
 
 #[test]
+fn check_uses_live_bindings_without_running_imports_or_changing_the_session() {
+    let root = Scratch::new();
+    std::fs::write(
+        root.0.join("offset.ject"),
+        "print \"module initialized\"\nexport const offset = 1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.0.join("draft program.ject"),
+        "import {offset} from \"./offset.ject\"\nlet proposed = tracked + offset\nprint proposed\n",
+    )
+    .unwrap();
+    std::fs::write(root.0.join("bad.ject"), "let invalid = missing_name\n").unwrap();
+    let (out, err) = repl_in(
+        ":record check.jrep\nlet tracked = 41\n:check \"draft program.ject\"\n:check bad.ject\n:type proposed\n:history proposed\ntracked\n:stop\n:load \"draft program.ject\"\nexit\n",
+        &root.0,
+    );
+    assert!(
+        out.contains("Checked \"draft program.ject\". Nothing ran."),
+        "{out}"
+    );
+    assert!(
+        err.contains("bad.ject") && err.contains("missing_name"),
+        "{err}"
+    );
+    assert!(err.contains("No binding named \"proposed\""), "{err}");
+    assert!(out.contains("No matching history entries."), "{out}");
+    assert!(
+        out.contains("Recording stopped (2 completed cells)"),
+        "{out}"
+    );
+    assert_eq!(out.matches("module initialized\n").count(), 1, "{out}");
+    assert!(out.contains("module initialized\n42\n"), "{out}");
+    let journal = std::fs::read_to_string(root.0.join("check.jrep")).unwrap();
+    assert!(
+        !journal.contains("proposed") && !journal.contains("missing_name"),
+        "{journal}"
+    );
+}
+
+#[test]
 fn load_evaluates_in_live_scope_and_journal_keeps_a_copy_not_a_path() {
     let root = Scratch::new();
     let nested = root.0.join("examples");
