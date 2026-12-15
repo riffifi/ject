@@ -2,8 +2,19 @@
 
 ## Unreleased
 
-- Complete local Ject import paths with Tab, including nested directories,
-  Unicode, and spaces.
+## 1.0.3
+
+- Opt in to REPL session recording with `:record` and replay a journal in a
+  fresh session with `:restore`. Replay is explicit and can repeat side effects.
+- Search history with `:history`, preview and edit earlier cells with `:show`
+  and `:edit`, and export selected cells as source with `:save` without
+  rerunning them.
+- Use `:check` to validate a file against current REPL bindings without running
+  it, and `:load` to evaluate trusted source in the active session.
+- Discover named imports with `:imports` and complete file commands and
+  relative module imports with Tab, including paths with spaces or Unicode.
+- Verify export, standalone execution, and journal replay together in a real
+  terminal.
 
 ## 1.0.2
 
