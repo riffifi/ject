@@ -193,6 +193,14 @@ def main(executable):
             repl.result(42)
             repl.send("réc\x1b[C + 1\r")
             repl.result(42)
+            # Complete a Unicode name in the middle without duplicating its tail.
+            repl.send("récal + 1" + "\x1b[D" * len("al + 1") + "\t\r")
+            repl.result(42)
+            # Complete an import before its existing closing quote.
+            repl.send('import "mh" as midmath' + "\x1b[D" * len('h" as midmath') + "\t\r")
+            repl.fresh_prompt()
+            repl.send("midmath.gcd(84, 42)\r")
+            repl.result(42)
             repl.send('import "ma\t as m\r')
             repl.prompt()
             repl.send("m.gcd(84, 42)\r")
@@ -258,6 +266,17 @@ def main(executable):
             # Ctrl+O starts another row even though this declaration is complete.
             repl.send("let bonus = 40\x0fbonus + 2\r")
             repl.result(42)
+            # Explicit newlines inherit source indentation, increase it after a
+            # block opener, and allow outdenting without deleting any code.
+            repl.send("if true then\x0flet rung = 41\x0fprint rung + 1\x0f\x1b[Zend\r")
+            repl.result(42)
+            repl.send(":show 1\r")
+            repl.expect(rb"\r\n +1 \| if true then\r\n +2 \|     let rung = 41\r\n +3 \|     print rung \+ 1\r\n +4 \| end\r\n")
+            repl.fresh_prompt()
+            # A forced newline in a literal must not insert source indentation.
+            repl.send('if true then\x0fprint "first\x0fsecond"\x0f\x1b[Zend\r')
+            repl.expect(rb"\r\nfirst\r\nsecond\r\n")
+            repl.fresh_prompt()
             repl.finish()
         recall_root = project / "recall"
         recall_root.mkdir()
@@ -331,7 +350,7 @@ def main(executable):
             repl.result(42)
             repl.finish()
         project_workflow(executable, project)
-    print("REPL PTY: Unicode hints and Tab, import (named and local) and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, safe history recall, crash recovery, and project export/check/load/restore passed.")
+    print("REPL PTY: Unicode hints and Tab (including inside existing names), import (named and local) and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell indentation and editing, safe history recall, crash recovery, and project export/check/load/restore passed.")
 
 
 if __name__ == "__main__":
