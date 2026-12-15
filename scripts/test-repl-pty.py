@@ -193,6 +193,14 @@ def main(executable):
             repl.result(42)
             repl.send("réc\x1b[C + 1\r")
             repl.result(42)
+            # Complete a Unicode name in the middle without duplicating its tail.
+            repl.send("récal + 1" + "\x1b[D" * len("al + 1") + "\t\r")
+            repl.result(42)
+            # Complete an import before its existing closing quote.
+            repl.send('import "mh" as midmath' + "\x1b[D" * len('h" as midmath') + "\t\r")
+            repl.fresh_prompt()
+            repl.send("midmath.gcd(84, 42)\r")
+            repl.result(42)
             repl.send('import "ma\t as m\r')
             repl.prompt()
             repl.send("m.gcd(84, 42)\r")
@@ -331,7 +339,7 @@ def main(executable):
             repl.result(42)
             repl.finish()
         project_workflow(executable, project)
-    print("REPL PTY: Unicode hints and Tab, import (named and local) and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, safe history recall, crash recovery, and project export/check/load/restore passed.")
+    print("REPL PTY: Unicode hints and Tab (including inside existing names), import (named and local) and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, safe history recall, crash recovery, and project export/check/load/restore passed.")
 
 
 if __name__ == "__main__":

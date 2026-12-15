@@ -30,6 +30,8 @@ until it returns.
   For example, `:imports ma` finds `import "math"`. Tab completes the prefix
   too. Relative files aren't listed, and native trust rules still apply when
   you actually import a module.
+- While editing, **Tab** preserves the part of a name after the cursor and
+  completes only matching names. It also keeps an existing import quote.
 - **Up/Down** browse history; **Ctrl+R** searches it. A completed multiline
   submission is stored as one history entry.
 - **`:history [TEXT]`** shows the newest 20 matching history entries. The

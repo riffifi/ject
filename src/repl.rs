@@ -336,17 +336,58 @@ impl Completer for ReplHelper {
             ),
             None => self.candidates(before, pos == line.len()),
         };
-        Ok((
-            start,
-            candidates
-                .into_iter()
-                .map(|name| Pair {
-                    display: name.clone(),
-                    replacement: name,
-                })
-                .collect(),
-        ))
+        Ok((start, completion_pairs(line, start, pos, candidates)))
     }
+}
+
+// Rustyline extends a completion only up to the cursor, leaving text to its
+// right untouched. Only offer candidates compatible with an existing word tail.
+fn completion_pairs(line: &str, start: usize, pos: usize, candidates: Vec<String>) -> Vec<Pair> {
+    if pos == line.len() {
+        return candidates
+            .into_iter()
+            .map(|name| Pair {
+                display: name.clone(),
+                replacement: name,
+            })
+            .collect();
+    }
+    let tail = &line[pos..];
+    let word_len = tail
+        .char_indices()
+        .find(|&(_, ch)| !(ch == '_' || ch.is_alphanumeric()))
+        .map_or(tail.len(), |(offset, _)| offset);
+    let prefix = &line[start..pos];
+    candidates
+        .into_iter()
+        .filter_map(|name| {
+            let suffix = if name.ends_with('"') {
+                // A quoted import completion includes the terminator. Keep the
+                // user's terminator (and any remaining module name), if present.
+                let end = tail
+                    .char_indices()
+                    .find(|&(_, ch)| !(ch == '_' || ch == '-' || ch.is_alphanumeric()))
+                    .map_or(tail.len(), |(offset, _)| offset);
+                if tail[end..].starts_with('"') {
+                    &tail[..end + 1]
+                } else if end == 0 {
+                    ""
+                } else {
+                    return None;
+                }
+            } else {
+                &tail[..word_len]
+            };
+            let replacement = name.strip_suffix(suffix)?;
+            if !replacement.starts_with(prefix) || (!suffix.is_empty() && replacement == prefix) {
+                return None;
+            }
+            Some(Pair {
+                replacement: replacement.to_owned(),
+                display: name,
+            })
+        })
+        .collect()
 }
 
 fn path_completion_argument(line: &str) -> Option<(&str, bool)> {
@@ -1660,6 +1701,48 @@ fn preview(value: &Value) -> String {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn midline_completion_preserves_existing_word_tail_and_import_quote() {
+        for (line, start, prefix, names, expected) in [
+            (
+                "récal + 1",
+                0,
+                "réc",
+                vec!["récital", "récitalé"],
+                Some("récit"),
+            ),
+            (
+                "obj.lade)",
+                4,
+                "la",
+                vec!["latitude", "label"],
+                Some("latitu"),
+            ),
+            (r#"import "mh" as m"#, 8, "m", vec![r#"math""#], Some("mat")),
+            (
+                r#"import "ma" as m"#,
+                8,
+                "ma",
+                vec![r#"math""#],
+                Some("math"),
+            ),
+            ("abc", 0, "ab", vec!["ab"], None),
+            ("aba", 0, "ab", vec!["aba"], None),
+            ("abba", 0, "abb", vec!["abba"], None),
+        ] {
+            let pos = start + prefix.len();
+            assert_eq!(&line[start..pos], prefix);
+            let pairs = completion_pairs(
+                line,
+                start,
+                pos,
+                names.into_iter().map(str::to_owned).collect(),
+            );
+            assert_eq!(pairs.first().map(|p| p.replacement.as_str()), expected);
+            assert_eq!(pairs.len(), usize::from(expected.is_some()));
+        }
+    }
 
     #[test]
     fn history_preview_escapes_controls_and_bounds_unicode() {
