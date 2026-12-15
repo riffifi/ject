@@ -1,6 +1,19 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+// Rustyline may print fallback prompts for piped input with TERM=dumb.
+fn output_lines(stdout: &str) -> impl Iterator<Item = &str> {
+    stdout.lines().map(|mut line| {
+        while let Some(rest) = line
+            .strip_prefix(">> ")
+            .or_else(|| line.strip_prefix(".. "))
+        {
+            line = rest;
+        }
+        line
+    })
+}
+
 fn repl(source: &str) -> (String, String) {
     repl_in(source, std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
 }
@@ -182,7 +195,12 @@ fn import_discovery_works_from_a_project_subdirectory_without_loading_modules() 
     assert!(out.contains("  import \"math\"\n"), "{out}");
     assert!(out.contains("No named imports match \"missing\"."), "{out}");
     assert_eq!(out.matches("module loaded\n").count(), 1, "{out}");
-    assert!(out.contains("module loaded\n>> 42\n"), "{out}");
+    assert!(
+        output_lines(&out)
+            .zip(output_lines(&out).skip(1))
+            .any(|pair| pair == ("module loaded", "42")),
+        "{out}"
+    );
     let (outside, err) = repl_in(":imports ans\nexit\n", &root.0);
     assert!(err.is_empty(), "{err}");
     assert!(
@@ -384,8 +402,8 @@ fn show_previews_numbered_history_without_evaluating_it() {
         "{out}"
     );
     assert_eq!(
-        out.lines()
-            .filter(|line| line.ends_with(">> ran once"))
+        output_lines(&out)
+            .filter(|&line| line == "ran once")
             .count(),
         1,
         "{out}"
@@ -422,7 +440,7 @@ fn save_exports_selected_multiline_cells_in_order_without_running_them() {
         &root.0,
     );
     assert_eq!(
-        out.lines().filter(|line| line.ends_with(">> 42")).count(),
+        output_lines(&out).filter(|&line| line == "42").count(),
         1,
         "{out}"
     );
