@@ -319,7 +319,17 @@ impl Completer for ReplHelper {
         pos: usize,
         _: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<Pair>)> {
-        let (start, candidates) = self.candidates(&line[..pos]);
+        let before = &line[..pos];
+        let paths = (self.pending.is_empty() && pos == line.len())
+            .then(|| path_completion_argument(before))
+            .flatten();
+        let (start, candidates) = match paths {
+            Some((argument, directories_only)) => (
+                before.len() - argument.len(),
+                path_candidates(argument, directories_only),
+            ),
+            None => self.candidates(before),
+        };
         Ok((
             start,
             candidates
@@ -331,6 +341,116 @@ impl Completer for ReplHelper {
                 .collect(),
         ))
     }
+}
+
+fn path_completion_argument(line: &str) -> Option<(&str, bool)> {
+    let (verb, rest) = line.trim_start().split_once(char::is_whitespace)?;
+    let rest = rest.trim_start();
+    match verb {
+        ":load" | ":restore" => Some((rest, false)),
+        ":record" => Some((rest, true)),
+        ":save" => {
+            let (_, path) = rest.split_once(char::is_whitespace)?;
+            Some((path.trim_start(), true))
+        }
+        _ => None,
+    }
+}
+
+fn path_candidates(argument: &str, directories_only: bool) -> Vec<String> {
+    const MAX_ENTRIES: usize = 4096;
+    const MAX_MATCHES: usize = 64;
+    if argument.len() > 4096 {
+        return Vec::new();
+    }
+    let quoted = argument.starts_with('"');
+    let decoded;
+    let argument = if quoted {
+        // A complete quoted argument needs no completion. Close an open JSON
+        // string temporarily to decode exactly the same escapes as command_path.
+        let Ok(value) = serde_json::from_str::<String>(&format!("{argument}\"")) else {
+            return Vec::new();
+        };
+        decoded = value;
+        decoded.as_str()
+    } else {
+        argument
+    };
+    if argument.chars().any(unsafe_path_character) {
+        return Vec::new();
+    }
+    let split = argument
+        .rfind(std::path::is_separator)
+        .map_or(0, |index| index + 1);
+    let (directory, prefix) = argument.split_at(split);
+    let separator = directory
+        .chars()
+        .last()
+        .unwrap_or(std::path::MAIN_SEPARATOR);
+    let directory_path = Path::new(directory);
+    let absolute;
+    let directory_path = if directory_path.is_absolute() {
+        directory_path
+    } else {
+        let Ok(current) = std::env::current_dir() else {
+            return Vec::new();
+        };
+        absolute = current.join(directory_path);
+        &absolute
+    };
+    let Ok(entries) = std::fs::read_dir(directory_path) else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for entry in entries.take(MAX_ENTRIES).flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.starts_with(prefix)
+            || (name.starts_with('.') && !prefix.starts_with('.'))
+            || name.chars().any(unsafe_path_character)
+        {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let kind = if kind.is_symlink() {
+            let Ok(metadata) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
+            metadata.file_type()
+        } else {
+            kind
+        };
+        let mut path = format!("{directory}{name}");
+        if kind.is_dir() {
+            path.push(separator);
+        } else if directories_only || !kind.is_file() {
+            continue;
+        }
+        if quoted || path.starts_with('"') || path.trim() != path {
+            path = serde_json::to_string(&path).expect("a path string is serializable");
+            if kind.is_dir() {
+                path.pop(); // Leave room to complete another component.
+            }
+        }
+        candidates.push(path);
+        if candidates.len() == MAX_MATCHES {
+            break;
+        }
+    }
+    candidates.sort_unstable();
+    candidates
+}
+
+fn unsafe_path_character(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 impl Hinter for ReplHelper {
     type Hint = String;
@@ -1499,5 +1619,45 @@ mod tests {
             preview(&Value::String("a\u{1b}\nb".into())),
             r#""a\u{1b}\nb""#
         );
+    }
+
+    #[test]
+    fn path_completion_matches_command_paths_without_accepting_unsafe_names() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ject-path-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let directory = root.join("source notes");
+        let file = directory.join("script Résumé file.ject");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(&file, "42").unwrap();
+        std::fs::write(directory.join("script\u{202e}unsafe.ject"), "").unwrap();
+        std::fs::write(root.join("source.txt"), "").unwrap();
+        let prefix = root.join("sou");
+        let input = serde_json::to_string(prefix.to_str().unwrap()).unwrap();
+        let input = input.strip_suffix('"').unwrap();
+        let dirs = path_candidates(input, true);
+        assert_eq!(dirs.len(), 1);
+        let next = format!("{}sc", dirs[0]);
+        let files = path_candidates(&next, false);
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(command_path(&files[0]).unwrap()).unwrap(),
+            "42"
+        );
+        assert!(path_candidates(&files[0], false).is_empty());
+        assert_eq!(path_candidates(input, false).len(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            path_completion_argument(":save 3,2,1  so"),
+            Some(("so", true))
+        );
+        assert_eq!(path_completion_argument(":load  "), Some(("", false)));
+        assert_eq!(path_completion_argument(":record  "), Some(("", true)));
+        assert_eq!(path_completion_argument(":restore so"), Some(("so", false)));
+        assert_eq!(path_completion_argument(":save 3,2,1"), None);
+        assert_eq!(path_completion_argument("print \"file"), None);
     }
 }

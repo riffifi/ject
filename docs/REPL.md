@@ -89,6 +89,11 @@ effects are not undone. Source files must be UTF-8 and at most 256 KiB. Loaded
 source is not added to history; if you opt in to recording, successful loads
 are recorded by value as cells, not by file path.
 
+Press Tab after a path prefix to complete files for `:load` and `:restore`,
+or directories for `:save` and `:record`. Paths can contain spaces. A leading
+double quote starts a JSON-quoted path; directory completion keeps that quote
+open so you can finish completing the next component. Tab never loads a file.
+
 Start in a fresh session (or use `:reset`), then run `:record lab.jrep`.
 Each successfully run cell is saved immediately, preserving its original
 line breaks. Use `:stop` to finish without exiting. Recording is explicit,
