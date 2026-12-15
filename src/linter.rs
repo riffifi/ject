@@ -49,6 +49,7 @@ pub struct Linter {
     next_loop_control_token: usize,
     source: String,
     source_path: std::path::PathBuf,
+    import_directory: Option<std::path::PathBuf>,
     module_interfaces: RefCell<HashMap<String, Result<ModuleInterface, String>>>,
     source_overrides: HashMap<std::path::PathBuf, String>,
     declaration_positions: HashMap<(String, SymbolKind), VecDeque<crate::lexer::SourcePosition>>,
@@ -129,6 +130,7 @@ impl Linter {
             next_loop_control_token: 0,
             source: String::new(),
             source_path: std::env::current_dir().unwrap_or_default(),
+            import_directory: None,
             module_interfaces: RefCell::new(HashMap::new()),
             source_overrides: HashMap::new(),
             declaration_positions: HashMap::new(),
@@ -185,6 +187,12 @@ impl Linter {
 
     pub fn with_source_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.source_path = path.into();
+        self
+    }
+
+    /// Interactive source has no file of its own; its imports resolve from this directory.
+    pub fn with_import_directory(mut self, directory: &std::path::Path) -> Self {
+        self.import_directory = Some(directory.to_path_buf());
         self
     }
 
@@ -501,7 +509,11 @@ impl Linter {
         if let Some(interface) = self.module_interfaces.borrow().get(module_path) {
             return interface.clone();
         }
-        let result = crate::module_resolver::ModuleResolver::for_path(&self.source_path)
+        let resolver = match &self.import_directory {
+            Some(directory) => crate::module_resolver::ModuleResolver::for_directory(directory),
+            None => crate::module_resolver::ModuleResolver::for_path(&self.source_path),
+        };
+        let result = resolver
             .resolve_with_sources(module_path, &self.source_overrides)
             .map_err(|error| error.to_string())
             .and_then(|module| {

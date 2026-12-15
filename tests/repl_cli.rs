@@ -1,6 +1,19 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+// Rustyline may print fallback prompts for piped input with TERM=dumb.
+fn output_lines(stdout: &str) -> impl Iterator<Item = &str> {
+    stdout.lines().map(|mut line| {
+        while let Some(rest) = line
+            .strip_prefix(">> ")
+            .or_else(|| line.strip_prefix(".. "))
+        {
+            line = rest;
+        }
+        line
+    })
+}
+
 fn repl(source: &str) -> (String, String) {
     repl_in(source, std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
 }
@@ -150,6 +163,53 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn import_discovery_works_from_a_project_subdirectory_without_loading_modules() {
+    let root = Scratch::new();
+    let app = root.0.join("app");
+    let dep = root.0.join("dep");
+    let nested = app.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir(&dep).unwrap();
+    std::fs::write(
+        app.join("Ject.toml"),
+        "[package]\nname = \"app\"\nentry = \"main.ject\"\n[dependencies]\nanswer-lib = { path = \"../dep\" }\n",
+    )
+    .unwrap();
+    std::fs::write(app.join("main.ject"), "").unwrap();
+    std::fs::write(
+        dep.join("Ject.toml"),
+        "[package]\nname = \"answer-lib\"\nentry = \"lib.ject\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("lib.ject"),
+        "print \"module loaded\"\nexport const answer = 42\n",
+    )
+    .unwrap();
+    let (out, err) = repl_in(
+        ":imports ans\n:imports ma\n:imports missing\n:reset\n:imports ans\nimport {answer} from \"answer-lib\"\nanswer\nexit\n",
+        &nested,
+    );
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(out.matches("  import \"answer-lib\"\n").count(), 2, "{out}");
+    assert!(out.contains("  import \"math\"\n"), "{out}");
+    assert!(out.contains("No named imports match \"missing\"."), "{out}");
+    assert_eq!(out.matches("module loaded\n").count(), 1, "{out}");
+    assert!(
+        output_lines(&out)
+            .zip(output_lines(&out).skip(1))
+            .any(|pair| pair == ("module loaded", "42")),
+        "{out}"
+    );
+    let (outside, err) = repl_in(":imports ans\nexit\n", &root.0);
+    assert!(err.is_empty(), "{err}");
+    assert!(
+        outside.contains("No named imports match \"ans\"."),
+        "{outside}"
+    );
+}
+
+#[test]
 fn journal_replays_multiline_cells_and_ignores_truncated_final_record() {
     let root = Scratch::new();
     let (out, err) = repl_in(
@@ -228,4 +288,185 @@ fn runtime_error_stops_recording_before_the_session_can_diverge() {
             && !recorded.contains("later"),
         "{recorded}"
     );
+}
+
+#[test]
+fn check_uses_live_bindings_without_running_imports_or_changing_the_session() {
+    let root = Scratch::new();
+    std::fs::write(
+        root.0.join("offset.ject"),
+        "print \"module initialized\"\nexport const offset = 1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.0.join("draft program.ject"),
+        "import {offset} from \"./offset.ject\"\nlet proposed = tracked + offset\nprint proposed\n",
+    )
+    .unwrap();
+    std::fs::write(root.0.join("bad.ject"), "let invalid = missing_name\n").unwrap();
+    let (out, err) = repl_in(
+        ":record check.jrep\nlet tracked = 41\n:check \"draft program.ject\"\n:check bad.ject\n:type proposed\n:history proposed\ntracked\n:stop\n:load \"draft program.ject\"\nexit\n",
+        &root.0,
+    );
+    assert!(
+        out.contains("Checked \"draft program.ject\". Nothing ran."),
+        "{out}"
+    );
+    assert!(
+        err.contains("bad.ject") && err.contains("missing_name"),
+        "{err}"
+    );
+    assert!(err.contains("No binding named \"proposed\""), "{err}");
+    assert!(out.contains("No matching history entries."), "{out}");
+    assert!(
+        out.contains("Recording stopped (2 completed cells)"),
+        "{out}"
+    );
+    assert_eq!(out.matches("module initialized\n").count(), 1, "{out}");
+    assert!(out.contains("module initialized\n42\n"), "{out}");
+    let journal = std::fs::read_to_string(root.0.join("check.jrep")).unwrap();
+    assert!(
+        !journal.contains("proposed") && !journal.contains("missing_name"),
+        "{journal}"
+    );
+}
+
+#[test]
+fn load_evaluates_in_live_scope_and_journal_keeps_a_copy_not_a_path() {
+    let root = Scratch::new();
+    let nested = root.0.join("examples");
+    std::fs::create_dir(&nested).unwrap();
+    let source = nested.join("starter file.ject");
+    std::fs::write(root.0.join("maths.ject"), "export const offset = 2\n").unwrap();
+    std::fs::write(
+        &source,
+        "import {offset} from \"./maths.ject\"\nfn answer() return factor + offset end\n",
+    )
+    .unwrap();
+    let (out, err) = repl_in(
+        ":record saved.jrep\nlet factor = 40\n:load \"examples/starter file.ject\"\n:history maths\nanswer()\n:stop\nexit\n",
+        &root.0,
+    );
+    assert!(err.is_empty(), "{err}");
+    assert!(
+        out.contains("Loaded \"examples/starter file.ject\"."),
+        "{out}"
+    );
+    assert!(out.contains("No matching history entries."), "{out}");
+    assert!(out.contains("42\n"), "{out}");
+    std::fs::remove_file(source).unwrap();
+    let (out, err) = repl_in(":restore saved.jrep\nanswer()\nexit\n", &root.0);
+    assert!(err.is_empty(), "{err}");
+    assert!(out.contains("Restored 3 completed cells."), "{out}");
+    assert_eq!(out.matches("42\n").count(), 2, "{out}");
+}
+
+#[test]
+fn load_does_not_run_invalid_or_oversized_source() {
+    let root = Scratch::new();
+    std::fs::write(root.0.join("parse.ject"), "print 777\nlet =\n").unwrap();
+    std::fs::write(root.0.join("lint.ject"), "print 888\nmissing_name\n").unwrap();
+    std::fs::write(root.0.join("large.ject"), "#é".repeat(100_000)).unwrap();
+    let (out, err) = repl_in(
+        "let retained = 42\n:load parse.ject\n:load lint.ject\n:load large.ject\n:load .\nretained\nexit\n",
+        &root.0,
+    );
+    assert!(
+        err.contains("parse.ject") && err.contains("missing_name"),
+        "{err}"
+    );
+    assert!(
+        err.contains("source exceeds 256 KiB") && err.contains("regular source file"),
+        "{err}"
+    );
+    assert!(!out.contains("777\n") && !out.contains("888\n"), "{out}");
+    assert!(out.contains("42\n"), "{out}");
+}
+
+#[test]
+fn show_previews_numbered_history_without_evaluating_it() {
+    let (out, err) = repl(concat!(
+        "fn visited()\n",
+        "    print \"ran once\"\n",
+        "\n",
+        "end\n",
+        "visited()\n",
+        ":show 2\n",
+        ":show 1\n",
+        ":show 42\n",
+        ":history ran once\n",
+        "exit\n",
+    ));
+    assert!(
+        out.contains("  1 | fn visited()\n  2 |     print \"ran once\"\n  3 | \n  4 | end\n"),
+        "{out}"
+    );
+    assert_eq!(
+        output_lines(&out)
+            .filter(|&line| line == "ran once")
+            .count(),
+        1,
+        "{out}"
+    );
+    assert!(err.contains("Usage: :show NUMBER"), "{err}");
+    assert!(out.contains("   2  fn visited()"), "{out}");
+}
+
+#[test]
+fn show_bounds_unicode_preview_and_escapes_bidi_controls() {
+    let value = "é".repeat(9000);
+    let (out, err) = repl(&format!(
+        "let large = \"{value}\"\n:show 1\nlet bidi = \"a\u{202e}b\"\n:show 1\nexit\n"
+    ));
+    assert!(err.is_empty(), "{err}");
+    assert!(out.contains("Preview truncated. Use :save 1 PATH"), "{out}");
+    assert!(out.contains(r#"let bidi = "a\u{202e}b""#), "{out}");
+    assert!(!out.contains(&value), "the long value was not truncated");
+}
+
+#[test]
+fn save_exports_selected_multiline_cells_in_order_without_running_them() {
+    let root = Scratch::new();
+    let (out, err) = repl_in(
+        concat!(
+            "let factor = 7\n",
+            "fn résultat(x)\n\n    return factor * x\nend\n",
+            "print résultat(6)\n",
+            "  let private = \"not exported\"\n",
+            ":save 3,99,1 invalid.ject\n",
+            ":save 3,2,1 \"résultat demo.ject\"\n",
+            ":save 1 \"résultat demo.ject\"\n",
+        ),
+        &root.0,
+    );
+    assert_eq!(
+        output_lines(&out).filter(|&line| line == "42").count(),
+        1,
+        "{out}"
+    );
+    assert!(out.contains("Saved 3 cells"), "{out}");
+    assert!(err.contains("invalid history number"), "{err}");
+    assert!(err.contains("already exists"), "{err}");
+    assert!(!root.0.join("invalid.ject").exists());
+    let saved = root.0.join("résultat demo.ject");
+    assert_eq!(
+        std::fs::read_to_string(&saved).unwrap(),
+        concat!(
+            "let factor = 7\n\n",
+            "fn résultat(x)\n\n    return factor * x\nend\n\n",
+            "print résultat(6)\n",
+        )
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(saved.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    let script = Command::new(env!("CARGO_BIN_EXE_ject"))
+        .arg(&saved)
+        .current_dir(&root.0)
+        .output()
+        .unwrap();
+    assert!(script.status.success(), "{:?}", script.stderr);
+    assert_eq!(String::from_utf8_lossy(&script.stdout).trim(), "42");
 }

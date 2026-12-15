@@ -20,10 +20,33 @@ until it returns.
 
 - **Tab** completes keywords, live names, standard modules and installed
   dependency names after `import "`, plus exports and fields of bound objects.
-  Right Arrow at the end of the line accepts a unique inline suggestion.
-  Comments and ordinary strings are left alone.
+  For a local module, type `import "./` or `import {name} from "../` and
+  press Tab to complete directories and `.ject` files. Local paths are
+  relative to the directory where you opened the REPL. Tab never loads the
+  module. Right Arrow at the end of the line accepts a unique inline
+  suggestion for names. Comments and ordinary strings are left alone.
+- **`:imports [PREFIX]`** lists copyable import statements for standard modules
+  and dependency names resolved for this session, without loading those modules.
+  For example, `:imports ma` finds `import "math"`. Tab completes the prefix
+  too. Relative files aren't listed, and native trust rules still apply when
+  you actually import a module.
 - **Up/Down** browse history; **Ctrl+R** searches it. A completed multiline
   submission is stored as one history entry.
+- **`:history [TEXT]`** shows the newest 20 matching history entries. The
+  optional search is a case-sensitive substring, including within multiline
+  cells. **`:show NUMBER`** displays a read-only, line-numbered preview without
+  evaluating anything (up to 200 lines or 8,192 source characters).
+  **`:edit NUMBER`** loads one into the terminal prompt as editable
+  text without running it. Press Enter to submit or Ctrl+C to discard the
+  draft. Numbers are relative to the newest entry and can change after a
+  submission. Use `--cell` for easier movement through multiline drafts.
+- **`:save NUMBERS PATH`** writes selected history cells to a new source file
+  without running them. For example, `:save 3,2,1 "my scratch.ject"` writes
+  those three cells in that order. Use the numbers from `:history` before
+  submitting another cell. Include any earlier bindings or imports your code
+  needs; the command writes source, not a snapshot of live values.
+  It never overwrites an existing file. Exports are limited to 32 cells and
+  1 MiB, and start with owner-only permissions on Unix.
 - **`:bindings`** lists live names with their runtime types.
 - **`:type NAME`** shows a binding's type, and **`:inspect NAME`** shows a bounded
   preview without invoking the binding. Use a dotted name like `:inspect math.gcd`
@@ -58,6 +81,26 @@ The default mode keeps the separate `.. ` prompt for editor integrations that
 expect it. Piped input uses the default behavior with or without `--cell`.
 
 ## Save and resume experiments
+
+Use **`:check PATH`** to check syntax and names against the current REPL
+session before running a file. It reports source locations but does not run
+code, initialize imports, or add names to the session. It does not predict
+runtime errors. For example, try `:check "my scratch.ject"` before `:load`.
+
+Use **`:load PATH`** to run a trusted Ject source file as one cell inside the
+live session, not as a separate process. For example, `:load "my scratch.ject"`
+loads a file you exported with `:save`. Its definitions stay available and can
+use existing bindings. Relative imports resolve from the directory where you
+started the REPL, just like handwritten cells, not from the source file's
+directory. A parse or lint error runs nothing; if execution fails, earlier
+effects are not undone. Source files must be UTF-8 and at most 256 KiB. Loaded
+source is not added to history; if you opt in to recording, successful loads
+are recorded by value as cells, not by file path.
+
+Press Tab after a path prefix to complete files for `:check`, `:load`, and `:restore`,
+or directories for `:save` and `:record`. Paths can contain spaces. A leading
+double quote starts a JSON-quoted path; directory completion keeps that quote
+open so you can finish completing the next component. Tab never loads a file.
 
 Start in a fresh session (or use `:reset`), then run `:record lab.jrep`.
 Each successfully run cell is saved immediately, preserving its original

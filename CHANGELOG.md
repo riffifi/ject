@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Complete local Ject import paths with Tab, including nested directories,
+  Unicode, and spaces.
+
 ## 1.0.2
 
 - Add an optional editable REPL cell. Revise earlier lines, indent with Tab,

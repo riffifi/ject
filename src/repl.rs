@@ -6,7 +6,7 @@ use rustyline::completion::{Completer, Pair};
 use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
-use rustyline::history::DefaultHistory;
+use rustyline::history::{DefaultHistory, History as _, SearchDirection};
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{
     Cmd, CompletionType, ConditionalEventHandler, Config, Context, Editor, Event, EventContext,
@@ -14,7 +14,7 @@ use rustyline::{
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -27,13 +27,20 @@ use journal::{Journal, SavedSession, MAX_CELL_BYTES};
 
 const COMMANDS: &[&str] = &[
     ":bindings",
+    ":check",
+    ":edit",
     ":help",
+    ":history",
+    ":imports",
     ":inspect",
+    ":load",
     ":members",
     ":quit",
     ":record",
     ":reset",
     ":restore",
+    ":save",
+    ":show",
     ":stop",
     ":type",
 ];
@@ -91,7 +98,7 @@ impl ReplHelper {
         });
     }
 
-    fn candidates(&self, before: &str) -> (usize, Vec<String>) {
+    fn candidates(&self, before: &str, complete_import_paths: bool) -> (usize, Vec<String>) {
         let ident = |c: char| c == '_' || c.is_alphanumeric();
         let start = before
             .char_indices()
@@ -101,6 +108,17 @@ impl ReplHelper {
         let prefix = &before[start..];
         let head = before.trim_start();
         if self.pending.is_empty() && head.starts_with(':') {
+            if let Some(raw) = head.strip_prefix(":imports ") {
+                let prefix = raw.trim_start();
+                return (
+                    before.len() - prefix.len(),
+                    self.import_names
+                        .iter()
+                        .filter(|name| name.starts_with(prefix))
+                        .cloned()
+                        .collect(),
+                );
+            }
             if let Some(prefix) = head
                 .strip_prefix(":type ")
                 .or_else(|| head.strip_prefix(":inspect "))
@@ -158,6 +176,11 @@ impl ReplHelper {
                 let local_offset = source.len() - before.len();
                 if name_start >= local_offset && name_start <= source.len() {
                     let prefix = &source[name_start..];
+                    if complete_import_paths
+                        && (prefix.starts_with("./") || prefix.starts_with("../"))
+                    {
+                        return (name_start - local_offset, import_path_candidates(prefix));
+                    }
                     if prefix
                         .chars()
                         .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
@@ -302,7 +325,17 @@ impl Completer for ReplHelper {
         pos: usize,
         _: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<Pair>)> {
-        let (start, candidates) = self.candidates(&line[..pos]);
+        let before = &line[..pos];
+        let paths = (self.pending.is_empty() && pos == line.len())
+            .then(|| path_completion_argument(before))
+            .flatten();
+        let (start, candidates) = match paths {
+            Some((argument, directories_only)) => (
+                before.len() - argument.len(),
+                path_candidates(argument, directories_only),
+            ),
+            None => self.candidates(before, pos == line.len()),
+        };
         Ok((
             start,
             candidates
@@ -315,6 +348,174 @@ impl Completer for ReplHelper {
         ))
     }
 }
+
+fn path_completion_argument(line: &str) -> Option<(&str, bool)> {
+    let (verb, rest) = line.trim_start().split_once(char::is_whitespace)?;
+    let rest = rest.trim_start();
+    match verb {
+        ":check" | ":load" | ":restore" => Some((rest, false)),
+        ":record" => Some((rest, true)),
+        ":save" => {
+            let (_, path) = rest.split_once(char::is_whitespace)?;
+            Some((path.trim_start(), true))
+        }
+        _ => None,
+    }
+}
+
+fn path_candidates(argument: &str, directories_only: bool) -> Vec<String> {
+    if argument.len() > 4096 {
+        return Vec::new();
+    }
+    let quoted = argument.starts_with('"');
+    let decoded;
+    let argument = if quoted {
+        // A complete quoted argument needs no completion. Close an open JSON
+        // string temporarily to decode exactly the same escapes as command_path.
+        let Ok(value) = serde_json::from_str::<String>(&format!("{argument}\"")) else {
+            return Vec::new();
+        };
+        decoded = value;
+        decoded.as_str()
+    } else {
+        argument
+    };
+    let mode = if directories_only {
+        PathMode::Directories
+    } else {
+        PathMode::All
+    };
+    filesystem_candidates(argument, mode)
+        .into_iter()
+        .map(|(mut path, is_directory)| {
+            if quoted || path.starts_with('"') || path.trim() != path {
+                path = serde_json::to_string(&path).expect("a path string is serializable");
+                if is_directory {
+                    path.pop(); // Leave room to complete another component.
+                }
+            }
+            path
+        })
+        .collect()
+}
+
+fn import_path_candidates(prefix: &str) -> Vec<String> {
+    use crate::lexer::Token;
+
+    if prefix.len() > 4096 {
+        return Vec::new();
+    }
+    // Decode using Ject rather than JSON: for example, dollar signs are escaped
+    // to prevent interpolation in a generated module specifier.
+    let quoted = format!("\"{prefix}\"");
+    let tokens = Lexer::new(&quoted).tokenize_with_positions();
+    let [literal, end] = tokens.as_slice() else {
+        return Vec::new();
+    };
+    let (Token::String(path), Token::Eof) = (&literal.token, &end.token) else {
+        return Vec::new();
+    };
+    filesystem_candidates(path, PathMode::JectSources)
+        .into_iter()
+        .map(|(path, is_directory)| {
+            let mut escaped = String::new();
+            for ch in path.chars() {
+                if matches!(ch, '\\' | '"' | '$') {
+                    escaped.push('\\');
+                }
+                escaped.push(ch);
+            }
+            if !is_directory {
+                escaped.push('"');
+            }
+            escaped
+        })
+        .collect()
+}
+
+enum PathMode {
+    All,
+    Directories,
+    JectSources,
+}
+
+fn filesystem_candidates(argument: &str, mode: PathMode) -> Vec<(String, bool)> {
+    const MAX_ENTRIES: usize = 4096;
+    const MAX_MATCHES: usize = 64;
+    if argument.chars().any(unsafe_path_character) {
+        return Vec::new();
+    }
+    let split = argument
+        .rfind(std::path::is_separator)
+        .map_or(0, |index| index + 1);
+    let (directory, prefix) = argument.split_at(split);
+    let separator = directory
+        .chars()
+        .last()
+        .unwrap_or(std::path::MAIN_SEPARATOR);
+    let directory_path = Path::new(directory);
+    let absolute;
+    let directory_path = if directory_path.is_absolute() {
+        directory_path
+    } else {
+        let Ok(current) = std::env::current_dir() else {
+            return Vec::new();
+        };
+        absolute = current.join(directory_path);
+        &absolute
+    };
+    let Ok(entries) = std::fs::read_dir(directory_path) else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for entry in entries.take(MAX_ENTRIES).flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.starts_with(prefix)
+            || (name.starts_with('.') && !prefix.starts_with('.'))
+            || name.chars().any(unsafe_path_character)
+        {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let kind = if kind.is_symlink() {
+            let Ok(metadata) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
+            metadata.file_type()
+        } else {
+            kind
+        };
+        let mut path = format!("{directory}{name}");
+        if kind.is_dir() {
+            path.push(separator);
+        } else if matches!(mode, PathMode::Directories)
+            || !kind.is_file()
+            || (matches!(mode, PathMode::JectSources)
+                && Path::new(&name).extension() != Some(std::ffi::OsStr::new("ject")))
+        {
+            continue;
+        }
+        candidates.push((path, kind.is_dir()));
+        if candidates.len() == MAX_MATCHES {
+            break;
+        }
+    }
+    candidates.sort_unstable();
+    candidates
+}
+
+fn unsafe_path_character(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
 impl Hinter for ReplHelper {
     type Hint = String;
 
@@ -322,7 +523,7 @@ impl Hinter for ReplHelper {
         if pos != line.len() || line.trim().is_empty() || line.len() + self.pending.len() > 4096 {
             return None;
         }
-        let (start, candidates) = self.candidates(line);
+        let (start, candidates) = self.candidates(line, false);
         match candidates.as_slice() {
             [candidate] if start < pos => candidate
                 .strip_prefix(&line[start..])
@@ -438,7 +639,8 @@ impl ConditionalEventHandler for IndentCell {
 type PositionedTokens = Vec<(crate::lexer::Token, crate::lexer::SourcePosition)>;
 
 pub(crate) fn run(edit_cells: bool) {
-    let cell_mode = edit_cells && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let cell_mode = edit_cells && terminal;
     println!("Ject REPL - version {}", env!("CARGO_PKG_VERSION"));
     println!(
         "Tab completes, Up recalls history, :help lists commands. Ctrl+C cancels; Ctrl+D exits.\n"
@@ -453,6 +655,12 @@ pub(crate) fn run(edit_cells: bool) {
     let interrupt = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&interrupt);
     let _ = ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed));
+    let new_linter = || match &cwd {
+        Some(dir) => Linter::new()
+            .with_source_path(dir.join(".ject-repl.ject"))
+            .with_import_directory(dir),
+        None => Linter::new(),
+    };
     let new_interpreter = || {
         let mut interpreter = Interpreter::new();
         if let Some(cwd) = &cwd {
@@ -462,7 +670,7 @@ pub(crate) fn run(edit_cells: bool) {
         interpreter
     };
     let mut interpreter = new_interpreter();
-    let mut linter = Linter::new();
+    let mut linter = new_linter();
     let config = Config::builder()
         .completion_type(CompletionType::List)
         .history_ignore_space(true)
@@ -506,6 +714,7 @@ pub(crate) fn run(edit_cells: bool) {
 
     let renderer = diagnostic::DiagnosticRenderer::new();
     let mut buffer = String::new();
+    let mut recall: Option<String> = None;
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
     loop {
@@ -513,7 +722,11 @@ pub(crate) fn run(edit_cells: bool) {
         helper.pending.clone_from(&buffer);
         helper.update(&interpreter);
         let prompt = if buffer.is_empty() { ">> " } else { ".. " };
-        match editor.readline(prompt) {
+        let input = match recall.take() {
+            Some(source) => editor.readline_with_initial(prompt, (source.as_str(), "")),
+            None => editor.readline(prompt),
+        };
+        match input {
             Ok(line) => {
                 if buffer.is_empty() {
                     let trimmed = line.trim();
@@ -529,9 +742,49 @@ pub(crate) fn run(edit_cells: bool) {
                             .split_once(char::is_whitespace)
                             .map_or((trimmed, ""), |(verb, rest)| (verb, rest.trim()));
                         match (verb, arg) {
+                            (":history", query) => show_history(editor.history(), query),
+                            (":show", number) => show_history_cell(editor.history(), number),
+                            (":imports", prefix) => show_imports(
+                                &editor.helper().expect("installed REPL helper").import_names,
+                                prefix,
+                            ),
+                            (":check", arg) => check_cell(arg, &linter, &renderer),
+                            (":load", arg) => {
+                                interrupt.store(false, Ordering::Relaxed);
+                                if let Some((source, outcome)) = load_cell(
+                                    arg,
+                                    &mut interpreter,
+                                    &mut linter,
+                                    &renderer,
+                                    &interrupt,
+                                ) {
+                                    finish_evaluation(
+                                        outcome,
+                                        &source,
+                                        &mut session_started,
+                                        &mut journal,
+                                    );
+                                }
+                                interrupt.store(false, Ordering::Relaxed);
+                            }
+                            (":edit", _) if !terminal => {
+                                eprintln!(":edit needs an interactive terminal.");
+                            }
+                            (":edit", number) => match recall_cell(editor.history(), number) {
+                                Ok(source) => recall = Some(source),
+                                Err(error) => eprintln!("{error}"),
+                            },
+                            (":save", selection) => match save_cells(editor.history(), selection) {
+                                Ok((count, path)) => println!(
+                                    "Saved {count} {} to {:?}.",
+                                    if count == 1 { "cell" } else { "cells" },
+                                    path
+                                ),
+                                Err(error) => eprintln!("Cannot save cells: {error}"),
+                            },
                             (":reset", "") => {
                                 interpreter = new_interpreter();
-                                linter = Linter::new();
+                                linter = new_linter();
                                 editor
                                     .helper_mut()
                                     .expect("installed REPL helper")
@@ -550,7 +803,7 @@ pub(crate) fn run(edit_cells: bool) {
                             (":record" | ":restore", _) if session_started || journal.is_some() => {
                                 eprintln!("Start a fresh REPL or use :reset before {verb}; the current session was not changed.");
                             }
-                            (":record", _) => match journal_path(arg).and_then(|path| {
+                            (":record", _) => match command_path(arg).and_then(|path| {
                                 Journal::create(&path).map_err(|error| error.to_string())
                             }) {
                                 Ok(new) => {
@@ -559,7 +812,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 }
                                 Err(error) => eprintln!("Cannot record session: {error}"),
                             },
-                            (":restore", _) => match journal_path(arg).and_then(|path| {
+                            (":restore", _) => match command_path(arg).and_then(|path| {
                                 SavedSession::read(&path).map_err(|error| error.to_string())
                             }) {
                                 Ok(saved) => {
@@ -568,7 +821,6 @@ pub(crate) fn run(edit_cells: bool) {
                                         saved,
                                         &mut interpreter,
                                         &mut linter,
-                                        cwd.as_deref(),
                                         &renderer,
                                         &interrupt,
                                     );
@@ -613,28 +865,10 @@ pub(crate) fn run(edit_cells: bool) {
                             tokens,
                             &mut interpreter,
                             &mut linter,
-                            cwd.as_deref(),
                             &renderer,
                         );
                         interrupt.store(false, Ordering::Relaxed);
-                        match outcome {
-                            EvalOutcome::Complete => {
-                                session_started = true;
-                                if let Some(active) = &mut journal {
-                                    if let Err(error) = active.push(&buffer) {
-                                        eprintln!("Recording stopped: {error}. The live session is not fully recorded.");
-                                        journal = None;
-                                    }
-                                }
-                            }
-                            EvalOutcome::RuntimeError => {
-                                session_started = true;
-                                if journal.take().is_some() {
-                                    eprintln!("Recording stopped after a runtime error. The journal preserves earlier completed cells only.");
-                                }
-                            }
-                            EvalOutcome::LintError => {}
-                        }
+                        finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
                     }
                     Err(error) => {
                         let diag =
@@ -660,6 +894,208 @@ pub(crate) fn run(edit_cells: bool) {
     }
 }
 
+const HISTORY_RESULTS: usize = 20;
+const HISTORY_PREVIEW_CHARS: usize = 80;
+
+fn show_imports(names: &BTreeSet<String>, prefix: &str) {
+    const LIMIT: usize = 40;
+    let mut matching = names
+        .iter()
+        .filter(|name| name.starts_with(prefix))
+        .peekable();
+    if matching.peek().is_none() {
+        println!("No named imports match {prefix:?}.");
+        return;
+    }
+    for name in matching.by_ref().take(LIMIT) {
+        println!("  import {name:?}");
+    }
+    if matching.next().is_some() {
+        println!("Showing the first {LIMIT} matches; narrow with :imports PREFIX.");
+    }
+}
+
+fn show_history(history: &DefaultHistory, query: &str) {
+    let mut shown = 0;
+    for offset in 1..=history.len() {
+        let Ok(Some(entry)) = history.get(history.len() - offset, SearchDirection::Forward) else {
+            continue;
+        };
+        if !entry.entry.contains(query) {
+            continue;
+        }
+        if shown == HISTORY_RESULTS {
+            println!("Showing the newest {HISTORY_RESULTS} matches; narrow with :history TEXT.");
+            break;
+        }
+        println!("{offset:>4}  {}", history_preview(&entry.entry));
+        shown += 1;
+    }
+    if shown == 0 {
+        println!("No matching history entries.");
+    }
+}
+
+fn history_preview(source: &str) -> String {
+    let mut chars = source.chars();
+    let mut preview = String::new();
+    for ch in chars.by_ref().take(HISTORY_PREVIEW_CHARS) {
+        match ch {
+            '\n' => preview.push_str("\\n"),
+            '\t' => preview.push_str("\\t"),
+            c if c.is_control() => preview.extend(c.escape_default()),
+            c => preview.push(c),
+        }
+    }
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn recall_cell(history: &DefaultHistory, number: &str) -> Result<String, &'static str> {
+    select_history_cell(history, number)
+        .map(Cow::into_owned)
+        .map_err(|error| match error {
+            CellSelectionError::InvalidNumber => {
+                "Usage: :edit NUMBER (see :history for available numbers)"
+            }
+            CellSelectionError::Unavailable => "That history entry is no longer available.",
+            CellSelectionError::InvalidSource => {
+                "That history entry cannot be opened in the editor."
+            }
+        })
+}
+
+fn show_history_cell(history: &DefaultHistory, number: &str) {
+    const MAX_LINES: usize = 200;
+    const MAX_CHARS: usize = 8192;
+    let source = match select_history_cell(history, number) {
+        Ok(source) => source,
+        Err(CellSelectionError::InvalidNumber) => {
+            eprintln!("Usage: :show NUMBER (see :history for available numbers)");
+            return;
+        }
+        Err(CellSelectionError::Unavailable | CellSelectionError::InvalidSource) => {
+            eprintln!("That history entry cannot be displayed.");
+            return;
+        }
+    };
+    let mut budget = MAX_CHARS;
+    for (index, line) in source.split('\n').enumerate() {
+        if index == MAX_LINES || budget == 0 {
+            println!("Preview truncated. Use :save {number} PATH to see the full cell.");
+            return;
+        }
+        let mut line = line.chars();
+        let mut preview = String::new();
+        for ch in line.by_ref().take(budget) {
+            budget -= 1;
+            match ch {
+                '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}' => preview.extend(ch.escape_unicode()),
+                _ => preview.push(ch),
+            }
+        }
+        println!("{:>3} | {preview}", index + 1);
+        if line.next().is_some() {
+            println!("Preview truncated. Use :save {number} PATH to see the full cell.");
+            return;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CellSelectionError {
+    InvalidNumber,
+    Unavailable,
+    InvalidSource,
+}
+
+fn select_history_cell<'a>(
+    history: &'a DefaultHistory,
+    number: &str,
+) -> Result<Cow<'a, str>, CellSelectionError> {
+    let offset = number
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n > 0 && n <= history.len())
+        .ok_or(CellSelectionError::InvalidNumber)?;
+    let entry = history
+        .get(history.len() - offset, SearchDirection::Forward)
+        .ok()
+        .flatten()
+        .ok_or(CellSelectionError::Unavailable)?;
+    let source = entry.entry;
+    // Never prefill or export commands or terminal controls from an edited history file.
+    if source.len() > MAX_CELL_BYTES
+        || source.trim().is_empty()
+        || source.trim_start().starts_with(':')
+        || source.trim() == "exit"
+        || source
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err(CellSelectionError::InvalidSource);
+    }
+    Ok(source)
+}
+
+fn save_cells(history: &DefaultHistory, selection: &str) -> Result<(usize, PathBuf), String> {
+    const USAGE: &str = "use :save NUMBER[,NUMBER…] PATH (see :history for numbers)";
+    const MAX_EXPORT_CELLS: usize = 32;
+    const MAX_EXPORT_BYTES: usize = 1024 * 1024;
+
+    let (numbers, destination) = selection.split_once(char::is_whitespace).ok_or(USAGE)?;
+    let path = command_path(destination.trim_start())?;
+    let mut output = String::new();
+    let mut count = 0;
+    for number in numbers.split(',') {
+        count += 1;
+        if count > MAX_EXPORT_CELLS {
+            return Err(format!("select at most {MAX_EXPORT_CELLS} cells"));
+        }
+        let source = select_history_cell(history, number).map_err(|error| match error {
+            CellSelectionError::InvalidNumber => {
+                format!("invalid history number {number:?}; {USAGE}")
+            }
+            CellSelectionError::Unavailable | CellSelectionError::InvalidSource => {
+                format!("history entry {number:?} cannot be exported")
+            }
+        })?;
+        let separator = if count == 1 { "" } else { "\n" };
+        let ending = if source.ends_with('\n') { "" } else { "\n" };
+        if output.len() + separator.len() + source.len() + ending.len() > MAX_EXPORT_BYTES {
+            return Err("selected source exceeds 1 MiB".into());
+        }
+        output.push_str(separator);
+        output.push_str(source.as_ref());
+        output.push_str(ending);
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("{path:?} already exists; choose a new path")
+        } else {
+            format!("{path:?}: {error}")
+        }
+    })?;
+    file.write_all(output.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("{path:?} may contain a partial write: {error}"))?;
+    Ok((count, path))
+}
+
 const INSPECTION_USAGE: &str =
     "Use a binding or member name, for example :inspect math.gcd or :inspect rows[0].name";
 
@@ -673,6 +1109,13 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
 :type PATH           Show the runtime type of a binding or member
 :inspect PATH        Preview a value without evaluating code
 :members PATH        List fields, keys, or array entries with runtime types
+:imports [PREFIX]    Find standard and project imports without loading code
+:history [TEXT]      Find earlier submissions, newest first
+:show NUMBER         Read a history cell with line numbers, without running it
+:edit NUMBER         Open a history entry for editing without running it
+:save NUMBERS PATH   Write selected history cells to a new source file
+:check PATH          Check source against live bindings without running it
+:load PATH           Evaluate trusted source as one cell in the live session
 :record PATH         Save each successful cell to a new journal\n:restore PATH        Replay a journal in a fresh session (runs its code)\n:stop                Finish recording\n:reset               Start a fresh session
 :quit                Exit the REPL"
         ),
@@ -829,7 +1272,7 @@ fn list_members(display: &str, value: &Value) {
     }
 }
 
-fn journal_path(argument: &str) -> Result<PathBuf, String> {
+fn command_path(argument: &str) -> Result<PathBuf, String> {
     if argument.is_empty() {
         return Err("give a path (quote it with double quotes if needed)".into());
     }
@@ -844,11 +1287,130 @@ fn journal_path(argument: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(path))
 }
 
+fn read_cell_file(path: &Path) -> Result<String, String> {
+    if !path
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("give a regular source file".into());
+    }
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut source = Vec::new();
+    file.take((MAX_CELL_BYTES + 1) as u64)
+        .read_to_end(&mut source)
+        .map_err(|error| error.to_string())?;
+    if source.len() > MAX_CELL_BYTES {
+        return Err("source exceeds 256 KiB; use the standalone CLI instead".into());
+    }
+    String::from_utf8(source).map_err(|_| "source is not valid UTF-8".into())
+}
+
+struct SourceFile {
+    path: PathBuf,
+    source: String,
+    tokens: PositionedTokens,
+    statements: Vec<ject::ast::Stmt>,
+}
+
+fn parse_source_file(
+    argument: &str,
+    action: &str,
+    renderer: &diagnostic::DiagnosticRenderer,
+) -> Option<SourceFile> {
+    let (path, source) = match command_path(argument).and_then(|path| {
+        read_cell_file(&path)
+            .map(|source| (path.clone(), source))
+            .map_err(|error| format!("{path:?}: {error}"))
+    }) {
+        Ok(cell) => cell,
+        Err(error) => {
+            eprintln!("Cannot {action} source: {error}");
+            return None;
+        }
+    };
+    let tokens: PositionedTokens = Lexer::new(&source)
+        .tokenize_with_positions()
+        .into_iter()
+        .map(|token| (token.token, token.position))
+        .collect();
+    let statements = match Parser::new(tokens.clone()).parse_interactive() {
+        Ok(Some(statements)) if !statements.is_empty() => statements,
+        Ok(_) => {
+            eprintln!("Cannot {action} {path:?}: incomplete or empty source. Nothing ran.");
+            return None;
+        }
+        Err(error) => {
+            let diag = diagnostic::parse_diagnostic(&error.message, error.line, error.column);
+            renderer.render(&diag, Some(&format!("{path:?}")), Some(&source));
+            return None;
+        }
+    };
+    Some(SourceFile {
+        path,
+        source,
+        tokens,
+        statements,
+    })
+}
+
+fn check_cell(argument: &str, linter: &Linter, renderer: &diagnostic::DiagnosticRenderer) {
+    let Some(SourceFile {
+        path,
+        source,
+        tokens,
+        statements,
+    }) = parse_source_file(argument, "check", renderer)
+    else {
+        return;
+    };
+    let mut snapshot = linter
+        .clone()
+        .with_tokens_and_source(tokens, source.clone());
+    let (diagnostics, has_errors) = snapshot.lint_repl(&statements);
+    let filename = format!("{path:?}");
+    for diagnostic in &diagnostics {
+        renderer.render(diagnostic, Some(&filename), Some(&source));
+    }
+    if has_errors {
+        eprintln!("Check failed for {path:?}. Nothing ran.");
+    } else {
+        println!("Checked {path:?}. Nothing ran.");
+    }
+}
+
+fn load_cell(
+    argument: &str,
+    interpreter: &mut Interpreter,
+    linter: &mut Linter,
+    renderer: &diagnostic::DiagnosticRenderer,
+    interrupt: &AtomicBool,
+) -> Option<(String, EvalOutcome)> {
+    let SourceFile {
+        path,
+        source,
+        tokens,
+        statements,
+    } = parse_source_file(argument, "load", renderer)?;
+    if interrupt.load(Ordering::Relaxed) {
+        eprintln!("Load cancelled. Nothing ran.");
+        return None;
+    }
+    let outcome = evaluate(&source, statements, tokens, interpreter, linter, renderer);
+    match outcome {
+        EvalOutcome::Complete => println!("Loaded {path:?}."),
+        EvalOutcome::LintError => eprintln!("Cannot load {path:?}: nothing ran."),
+        EvalOutcome::RuntimeError => {
+            eprintln!("Stopped loading {path:?}; earlier effects were not undone.")
+        }
+    }
+    Some((source, outcome))
+}
+
 fn restore_session(
     saved: SavedSession,
     interpreter: &mut Interpreter,
     linter: &mut Linter,
-    cwd: Option<&Path>,
     renderer: &diagnostic::DiagnosticRenderer,
     interrupt: &AtomicBool,
 ) -> bool {
@@ -894,15 +1456,7 @@ fn restore_session(
             eprintln!("Restore cancelled after {index} of {count} cells.");
             return index != 0;
         }
-        let outcome = evaluate(
-            &source,
-            statements,
-            tokens,
-            interpreter,
-            linter,
-            cwd,
-            renderer,
-        );
+        let outcome = evaluate(&source, statements, tokens, interpreter, linter, renderer);
         if outcome != EvalOutcome::Complete {
             eprintln!(
                 "Restore stopped at cell {} of {count}. Earlier effects were not undone.",
@@ -922,22 +1476,45 @@ enum EvalOutcome {
     RuntimeError,
 }
 
+fn finish_evaluation(
+    outcome: EvalOutcome,
+    source: &str,
+    session_started: &mut bool,
+    journal: &mut Option<Journal>,
+) {
+    match outcome {
+        EvalOutcome::Complete => {
+            *session_started = true;
+            if let Some(active) = journal {
+                if let Err(error) = active.push(source) {
+                    eprintln!(
+                        "Recording stopped: {error}. The live session is not fully recorded."
+                    );
+                    *journal = None;
+                }
+            }
+        }
+        EvalOutcome::RuntimeError => {
+            *session_started = true;
+            if journal.take().is_some() {
+                eprintln!("Recording stopped after a runtime error. The journal preserves earlier completed cells only.");
+            }
+        }
+        EvalOutcome::LintError => {}
+    }
+}
+
 fn evaluate(
     source: &str,
     statements: Vec<ject::ast::Stmt>,
     tokens: PositionedTokens,
     interpreter: &mut Interpreter,
     linter: &mut Linter,
-    cwd: Option<&Path>,
     renderer: &diagnostic::DiagnosticRenderer,
 ) -> EvalOutcome {
     let mut candidate = linter
         .clone()
         .with_tokens_and_source(tokens, source.to_string());
-    let source_path = cwd.map(|path| path.join(".ject-repl.ject"));
-    if let Some(path) = &source_path {
-        candidate = candidate.with_source_path(path.clone());
-    }
     let (diagnostics, has_errors) = candidate.lint_repl(&statements);
     for diag in &diagnostics {
         if diag.level == diagnostic::DiagnosticLevel::Error {
@@ -969,9 +1546,6 @@ fn evaluate(
             candidate = linter
                 .clone()
                 .with_tokens_and_source(tokens, source.to_string());
-            if let Some(path) = source_path {
-                candidate = candidate.with_source_path(path);
-            }
             let _ = candidate.lint_repl(&statements[..completed]);
         }
     }
@@ -1088,6 +1662,34 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     #[test]
+    fn history_preview_escapes_controls_and_bounds_unicode() {
+        assert_eq!(history_preview("café\n\t\x1b[2J"), r"café\n\t\u{1b}[2J");
+        let long = "茶".repeat(HISTORY_PREVIEW_CHARS + 1);
+        assert_eq!(
+            history_preview(&long),
+            format!("{}…", "茶".repeat(HISTORY_PREVIEW_CHARS))
+        );
+    }
+
+    #[test]
+    fn edit_recalls_by_recency_without_changing_source_or_history() {
+        let mut history = DefaultHistory::new();
+        let original = "fn tâche()\n    return 7\nend";
+        history.add(original).unwrap();
+        history.add("42").unwrap();
+        assert_eq!(recall_cell(&history, "1").unwrap(), "42");
+        assert_eq!(recall_cell(&history, "2").unwrap(), original);
+        assert!(recall_cell(&history, "0").is_err());
+        assert!(recall_cell(&history, "3").is_err());
+        assert_eq!(history.len(), 2);
+
+        for injected in [":restore replay.jrep", "exit", "42\x1b[2J"] {
+            history.add(injected).unwrap();
+            assert!(recall_cell(&history, "1").is_err());
+        }
+    }
+
+    #[test]
     fn colors_keep_unicode_source_and_comment_bytes_unchanged() {
         let code = "let café = \"🫖\" # trailing 41";
         assert_eq!(
@@ -1134,5 +1736,50 @@ mod tests {
             preview(&Value::String("a\u{1b}\nb".into())),
             r#""a\u{1b}\nb""#
         );
+    }
+
+    #[test]
+    fn path_completion_matches_command_paths_without_accepting_unsafe_names() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ject-path-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let directory = root.join("source notes");
+        let file = directory.join("script Résumé file.ject");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(&file, "42").unwrap();
+        std::fs::write(directory.join("script\u{202e}unsafe.ject"), "").unwrap();
+        std::fs::write(root.join("source.txt"), "").unwrap();
+        let prefix = root.join("sou");
+        let input = serde_json::to_string(prefix.to_str().unwrap()).unwrap();
+        let input = input.strip_suffix('"').unwrap();
+        let dirs = path_candidates(input, true);
+        assert_eq!(dirs.len(), 1);
+        let next = format!("{}sc", dirs[0]);
+        let files = path_candidates(&next, false);
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(command_path(&files[0]).unwrap()).unwrap(),
+            "42"
+        );
+        assert!(path_candidates(&files[0], false).is_empty());
+        assert_eq!(path_candidates(input, false).len(), 2);
+        let source_only = filesystem_candidates(prefix.to_str().unwrap(), PathMode::JectSources);
+        assert!(matches!(source_only.as_slice(), [(_, true)]));
+        let with_leaf = directory.join("script");
+        let matches = filesystem_candidates(with_leaf.to_str().unwrap(), PathMode::JectSources);
+        assert_eq!(matches, vec![(file.to_str().unwrap().to_string(), false)]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            path_completion_argument(":save 3,2,1  so"),
+            Some(("so", true))
+        );
+        assert_eq!(path_completion_argument(":load  "), Some(("", false)));
+        assert_eq!(path_completion_argument(":record  "), Some(("", true)));
+        assert_eq!(path_completion_argument(":restore so"), Some(("so", false)));
+        assert_eq!(path_completion_argument(":save 3,2,1"), None);
+        assert_eq!(path_completion_argument("print \"file"), None);
     }
 }

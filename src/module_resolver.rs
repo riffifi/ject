@@ -96,11 +96,15 @@ pub struct ModuleResolver {
 impl ModuleResolver {
     pub fn for_path(path: &Path) -> Self {
         let base = if path.is_file() {
-            path.parent().unwrap_or(path).to_path_buf()
+            path.parent().unwrap_or(path)
         } else {
-            path.to_path_buf()
+            path
         };
-        let project = package::discover(path).ok();
+        Self::for_directory(base)
+    }
+
+    pub fn for_directory(base: &Path) -> Self {
+        let project = package::discover(base).ok();
         let mut packages = HashMap::new();
         if let Some(root) = &project {
             for (alias, dependency_root) in &root.dependencies {
@@ -131,7 +135,7 @@ impl ModuleResolver {
             }
         }
         Self {
-            base,
+            base: base.to_path_buf(),
             project,
             packages,
             stdlib_roots: unique_roots,
