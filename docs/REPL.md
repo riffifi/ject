@@ -76,8 +76,12 @@ Syntax colors use the terminal palette. Set `NO_COLOR=1` for plain editing.
 Start `ject repl --cell` in a terminal to keep the whole submission editable.
 Enter adds a line while the parser needs more input, and runs the cell once it
 is complete. Use Up and Down to move through a cell's lines, and Tab on an
-empty continuation line to indent. Ctrl+O (or Alt+Enter on terminals that
-forward it) adds a line even when the code is already complete.
+empty continuation line to indent. **Shift+Tab** in a continuation line's
+leading spaces moves back one indent stop. **Ctrl+O** (or Alt+Enter on
+terminals that forward it) adds a line even when the code is already complete.
+At the end of a code line, it keeps that line's indent and adds a level after
+openers such as `then`, `do` and `[`. It adds no indentation inside an open
+string or block comment, and a newline in the middle of a line is unchanged.
 
 The default mode keeps the separate `.. ` prompt for editor integrations that
 expect it. Piped input uses the default behavior with or without `--cell`.

@@ -10,7 +10,7 @@ use rustyline::history::{DefaultHistory, History as _, SearchDirection};
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{
     Cmd, CompletionType, ConditionalEventHandler, Config, Context, Editor, Event, EventContext,
-    EventHandler, Helper, KeyCode, KeyEvent, Modifiers, RepeatCount,
+    EventHandler, Helper, KeyCode, KeyEvent, Modifiers, Movement, RepeatCount,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -654,26 +654,99 @@ impl Validator for ReplHelper {
 }
 impl Helper for ReplHelper {}
 
-struct IndentCell;
+const CELL_INDENT: usize = 4;
+const MAX_CELL_INDENT: usize = 128;
 
-impl ConditionalEventHandler for IndentCell {
+fn cell_indent_width(line: &str) -> usize {
+    line.bytes().take_while(|&ch| ch == b' ').count()
+}
+
+fn cell_code_tokens(source: &str) -> Option<Vec<crate::lexer::LocatedToken>> {
+    use crate::lexer::Token;
+
+    if source.len() > MAX_CELL_BYTES {
+        return None;
+    }
+    let tokens = Lexer::new(source).tokenize_with_positions();
+    (!tokens.iter().any(|token| {
+        matches!(
+            token.token,
+            Token::UnterminatedString | Token::UnterminatedComment
+        )
+    }))
+    .then_some(tokens)
+}
+
+fn explicit_newline_indent(before: &str, after: &str) -> Option<usize> {
+    use crate::lexer::Token;
+
+    // Splitting an existing row must not rewrite what's after the cursor.
+    if !after.starts_with('\n') && !after.is_empty() {
+        return None;
+    }
+    let current = before.rsplit('\n').next()?;
+    let indent = cell_indent_width(current);
+    let current_line = before.bytes().filter(|&ch| ch == b'\n').count() + 1;
+    let tokens = cell_code_tokens(before)?;
+    let opens_body = tokens
+        .iter()
+        .rev()
+        .find(|token| !matches!(token.token, Token::Eof | Token::Newline))
+        .is_some_and(|last| {
+            last.position.line == current_line
+                && matches!(
+                    last.token,
+                    Token::Then
+                        | Token::Do
+                        | Token::Else
+                        | Token::Try
+                        | Token::LeftParen
+                        | Token::LeftBracket
+                        | Token::LeftBrace
+                        | Token::LeftBracePipe
+                )
+        });
+    Some((indent + if opens_body { CELL_INDENT } else { 0 }).min(MAX_CELL_INDENT))
+}
+
+#[derive(Clone, Copy)]
+enum CellEdit {
+    Indent,
+    Outdent,
+    Newline,
+}
+
+impl ConditionalEventHandler for CellEdit {
     fn handle(&self, _: &Event, _: RepeatCount, _: bool, ctx: &EventContext<'_>) -> Option<Cmd> {
         let before = ctx.line().get(..ctx.pos())?;
+        if matches!(self, Self::Newline) {
+            let after = ctx.line().get(ctx.pos()..)?;
+            return Some(match explicit_newline_indent(before, after) {
+                Some(indent) if indent > 0 => Cmd::Insert(1, format!("\n{}", " ".repeat(indent))),
+                _ => Cmd::Newline,
+            });
+        }
         let (prefix, indent) = before.rsplit_once('\n')?;
-        if !indent.chars().all(|c| c == ' ') {
+        if cell_indent_width(indent) != indent.len() {
             return None;
         }
-        let tokens = Lexer::new(prefix).tokenize_with_positions();
-        use crate::lexer::Token;
-        if tokens.iter().any(|token| {
-            matches!(
-                token.token,
-                Token::UnterminatedString | Token::UnterminatedComment
-            )
-        }) {
-            return None;
+        cell_code_tokens(prefix)?;
+        let remainder = indent.len() % CELL_INDENT;
+        match self {
+            Self::Indent => Some(Cmd::Insert(1, " ".repeat(CELL_INDENT - remainder))),
+            Self::Outdent if !indent.is_empty() => {
+                let remove = if remainder == 0 {
+                    CELL_INDENT
+                } else {
+                    remainder
+                };
+                Some(Cmd::Replace(
+                    Movement::BeginningOfLine,
+                    Some(" ".repeat(indent.len() - remove)),
+                ))
+            }
+            _ => None,
         }
-        Some(Cmd::Insert(1, " ".repeat(4 - indent.len() % 4)))
     }
 }
 
@@ -724,16 +797,21 @@ pub(crate) fn run(edit_cells: bool) {
         }
     };
     if cell_mode {
-        editor.bind_sequence(KeyEvent::ctrl('O'), Cmd::Newline);
-        editor.bind_sequence(KeyEvent(KeyCode::Enter, Modifiers::ALT), Cmd::Newline);
-        editor.bind_sequence(
-            KeyEvent(KeyCode::Tab, Modifiers::NONE),
-            EventHandler::Conditional(Box::new(IndentCell)),
-        );
+        for (key, edit) in [
+            (KeyEvent::ctrl('O'), CellEdit::Newline),
+            (KeyEvent(KeyCode::Enter, Modifiers::ALT), CellEdit::Newline),
+            (KeyEvent(KeyCode::Tab, Modifiers::NONE), CellEdit::Indent),
+            (
+                KeyEvent(KeyCode::BackTab, Modifiers::NONE),
+                CellEdit::Outdent,
+            ),
+        ] {
+            editor.bind_sequence(key, EventHandler::Conditional(Box::new(edit)));
+        }
         #[cfg(windows)]
         editor.bind_sequence(
             KeyEvent::ctrl('I'),
-            EventHandler::Conditional(Box::new(IndentCell)),
+            EventHandler::Conditional(Box::new(CellEdit::Indent)),
         );
     }
     let mut helper = ReplHelper {
@@ -1742,6 +1820,32 @@ mod tests {
             assert_eq!(pairs.first().map(|p| p.replacement.as_str()), expected);
             assert_eq!(pairs.len(), usize::from(expected.is_some()));
         }
+    }
+
+    #[test]
+    fn explicit_newline_respects_lexical_context_and_cursor_position() {
+        assert_eq!(
+            explicit_newline_indent("if true then # reason", ""),
+            Some(4)
+        );
+        assert_eq!(
+            explicit_newline_indent("if true then\n    if true then", ""),
+            Some(8)
+        );
+        assert_eq!(
+            explicit_newline_indent("    let answer = 42", "\nend"),
+            Some(4)
+        );
+        assert_eq!(explicit_newline_indent("    let ans", "wer = 42"), None);
+        assert_eq!(explicit_newline_indent("    let words = \"do", ""), None);
+        assert_eq!(explicit_newline_indent("    #* comment", ""), None);
+        assert_eq!(explicit_newline_indent("    print \"then\"", ""), Some(4));
+        assert_eq!(explicit_newline_indent("    # The word then", ""), Some(4));
+        let large_indent = format!("{}[", " ".repeat(MAX_CELL_INDENT + 4));
+        assert_eq!(
+            explicit_newline_indent(&large_indent, ""),
+            Some(MAX_CELL_INDENT)
+        );
     }
 
     #[test]
