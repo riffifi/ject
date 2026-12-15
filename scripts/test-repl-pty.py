@@ -191,7 +191,10 @@ def main(executable):
             repl.send(":history visits +\r")
             repl.expect(rb"\r\n +1  visits = visits \+ 1\r\n")
             repl.fresh_prompt()
-            # Prefill, then cancel. Reading visits proves recall did not run the cell.
+            repl.send(":sho\t 1\r")
+            repl.expect(rb"\r\n +1 \| visits = visits \+ 1\r\n")
+            repl.fresh_prompt()
+            # Prefill, then cancel. Neither preview nor recall should rerun it.
             repl.send(":edit 1\r")
             repl.fresh_prompt()
             repl.send("\x03")
@@ -212,6 +215,9 @@ def main(executable):
             # Search includes later lines, and the complete cell survives a restart.
             repl.send(":history return 8\r")
             repl.expect(rb" +1  fn recall_test\(\)\\n +return 8\\nend")
+            repl.fresh_prompt()
+            repl.send(":show 1\r")
+            repl.expect(rb" +1 \| fn recall_test\(\)\r\n +2 \| +return 8\r\n +3 \| end\r\n")
             repl.fresh_prompt()
             repl.send(":edit 1\r")
             repl.fresh_prompt()

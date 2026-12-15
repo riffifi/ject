@@ -31,7 +31,9 @@ until it returns.
   submission is stored as one history entry.
 - **`:history [TEXT]`** shows the newest 20 matching history entries. The
   optional search is a case-sensitive substring, including within multiline
-  cells. **`:edit NUMBER`** loads one into the terminal prompt as editable
+  cells. **`:show NUMBER`** displays a read-only, line-numbered preview without
+  evaluating anything (up to 200 lines or 8,192 source characters).
+  **`:edit NUMBER`** loads one into the terminal prompt as editable
   text without running it. Press Enter to submit or Ctrl+C to discard the
   draft. Numbers are relative to the newest entry and can change after a
   submission. Use `--cell` for easier movement through multiline drafts.

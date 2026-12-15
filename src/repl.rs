@@ -38,6 +38,7 @@ const COMMANDS: &[&str] = &[
     ":reset",
     ":restore",
     ":save",
+    ":show",
     ":stop",
     ":type",
 ];
@@ -551,6 +552,7 @@ pub(crate) fn run(edit_cells: bool) {
                             .map_or((trimmed, ""), |(verb, rest)| (verb, rest.trim()));
                         match (verb, arg) {
                             (":history", query) => show_history(editor.history(), query),
+                            (":show", number) => show_history_cell(editor.history(), number),
                             (":imports", prefix) => show_imports(
                                 &editor.helper().expect("installed REPL helper").import_names,
                                 prefix,
@@ -774,6 +776,47 @@ fn recall_cell(history: &DefaultHistory, number: &str) -> Result<String, &'stati
         })
 }
 
+fn show_history_cell(history: &DefaultHistory, number: &str) {
+    const MAX_LINES: usize = 200;
+    const MAX_CHARS: usize = 8192;
+    let source = match select_history_cell(history, number) {
+        Ok(source) => source,
+        Err(CellSelectionError::InvalidNumber) => {
+            eprintln!("Usage: :show NUMBER (see :history for available numbers)");
+            return;
+        }
+        Err(CellSelectionError::Unavailable | CellSelectionError::InvalidSource) => {
+            eprintln!("That history entry cannot be displayed.");
+            return;
+        }
+    };
+    let mut budget = MAX_CHARS;
+    for (index, line) in source.split('\n').enumerate() {
+        if index == MAX_LINES || budget == 0 {
+            println!("Preview truncated. Use :save {number} PATH to see the full cell.");
+            return;
+        }
+        let mut line = line.chars();
+        let mut preview = String::new();
+        for ch in line.by_ref().take(budget) {
+            budget -= 1;
+            match ch {
+                '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}' => preview.extend(ch.escape_unicode()),
+                _ => preview.push(ch),
+            }
+        }
+        println!("{:>3} | {preview}", index + 1);
+        if line.next().is_some() {
+            println!("Preview truncated. Use :save {number} PATH to see the full cell.");
+            return;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum CellSelectionError {
     InvalidNumber,
@@ -877,6 +920,7 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
 :members PATH        List fields, keys, or array entries with runtime types
 :imports [PREFIX]    Find standard and project imports without loading code
 :history [TEXT]      Find earlier submissions, newest first
+:show NUMBER         Read a history cell with line numbers, without running it
 :edit NUMBER         Open a history entry for editing without running it
 :save NUMBERS PATH   Write selected history cells to a new source file
 :record PATH         Save each successful cell to a new journal\n:restore PATH        Replay a journal in a fresh session (runs its code)\n:stop                Finish recording\n:reset               Start a fresh session

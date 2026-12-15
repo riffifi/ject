@@ -273,6 +273,47 @@ fn runtime_error_stops_recording_before_the_session_can_diverge() {
 }
 
 #[test]
+fn show_previews_numbered_history_without_evaluating_it() {
+    let (out, err) = repl(concat!(
+        "fn visited()\n",
+        "    print \"ran once\"\n",
+        "\n",
+        "end\n",
+        "visited()\n",
+        ":show 2\n",
+        ":show 1\n",
+        ":show 42\n",
+        ":history ran once\n",
+        "exit\n",
+    ));
+    assert!(
+        out.contains("  1 | fn visited()\n  2 |     print \"ran once\"\n  3 | \n  4 | end\n"),
+        "{out}"
+    );
+    assert_eq!(
+        out.lines()
+            .filter(|line| line.ends_with(">> ran once"))
+            .count(),
+        1,
+        "{out}"
+    );
+    assert!(err.contains("Usage: :show NUMBER"), "{err}");
+    assert!(out.contains("   2  fn visited()"), "{out}");
+}
+
+#[test]
+fn show_bounds_unicode_preview_and_escapes_bidi_controls() {
+    let value = "é".repeat(9000);
+    let (out, err) = repl(&format!(
+        "let large = \"{value}\"\n:show 1\nlet bidi = \"a\u{202e}b\"\n:show 1\nexit\n"
+    ));
+    assert!(err.is_empty(), "{err}");
+    assert!(out.contains("Preview truncated. Use :save 1 PATH"), "{out}");
+    assert!(out.contains(r#"let bidi = "a\u{202e}b""#), "{out}");
+    assert!(!out.contains(&value), "the long value was not truncated");
+}
+
+#[test]
 fn save_exports_selected_multiline_cells_in_order_without_running_them() {
     let root = Scratch::new();
     let (out, err) = repl_in(
