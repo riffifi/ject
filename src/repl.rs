@@ -14,7 +14,7 @@ use rustyline::{
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -32,6 +32,7 @@ const COMMANDS: &[&str] = &[
     ":history",
     ":imports",
     ":inspect",
+    ":load",
     ":members",
     ":quit",
     ":record",
@@ -470,6 +471,12 @@ pub(crate) fn run(edit_cells: bool) {
     let interrupt = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&interrupt);
     let _ = ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed));
+    let new_linter = || match &cwd {
+        Some(dir) => Linter::new()
+            .with_source_path(dir.join(".ject-repl.ject"))
+            .with_import_directory(dir),
+        None => Linter::new(),
+    };
     let new_interpreter = || {
         let mut interpreter = Interpreter::new();
         if let Some(cwd) = &cwd {
@@ -479,7 +486,7 @@ pub(crate) fn run(edit_cells: bool) {
         interpreter
     };
     let mut interpreter = new_interpreter();
-    let mut linter = Linter::new();
+    let mut linter = new_linter();
     let config = Config::builder()
         .completion_type(CompletionType::List)
         .history_ignore_space(true)
@@ -557,6 +564,24 @@ pub(crate) fn run(edit_cells: bool) {
                                 &editor.helper().expect("installed REPL helper").import_names,
                                 prefix,
                             ),
+                            (":load", arg) => {
+                                interrupt.store(false, Ordering::Relaxed);
+                                if let Some((source, outcome)) = load_cell(
+                                    arg,
+                                    &mut interpreter,
+                                    &mut linter,
+                                    &renderer,
+                                    &interrupt,
+                                ) {
+                                    finish_evaluation(
+                                        outcome,
+                                        &source,
+                                        &mut session_started,
+                                        &mut journal,
+                                    );
+                                }
+                                interrupt.store(false, Ordering::Relaxed);
+                            }
                             (":edit", _) if !terminal => {
                                 eprintln!(":edit needs an interactive terminal.");
                             }
@@ -574,7 +599,7 @@ pub(crate) fn run(edit_cells: bool) {
                             },
                             (":reset", "") => {
                                 interpreter = new_interpreter();
-                                linter = Linter::new();
+                                linter = new_linter();
                                 editor
                                     .helper_mut()
                                     .expect("installed REPL helper")
@@ -611,7 +636,6 @@ pub(crate) fn run(edit_cells: bool) {
                                         saved,
                                         &mut interpreter,
                                         &mut linter,
-                                        cwd.as_deref(),
                                         &renderer,
                                         &interrupt,
                                     );
@@ -656,28 +680,10 @@ pub(crate) fn run(edit_cells: bool) {
                             tokens,
                             &mut interpreter,
                             &mut linter,
-                            cwd.as_deref(),
                             &renderer,
                         );
                         interrupt.store(false, Ordering::Relaxed);
-                        match outcome {
-                            EvalOutcome::Complete => {
-                                session_started = true;
-                                if let Some(active) = &mut journal {
-                                    if let Err(error) = active.push(&buffer) {
-                                        eprintln!("Recording stopped: {error}. The live session is not fully recorded.");
-                                        journal = None;
-                                    }
-                                }
-                            }
-                            EvalOutcome::RuntimeError => {
-                                session_started = true;
-                                if journal.take().is_some() {
-                                    eprintln!("Recording stopped after a runtime error. The journal preserves earlier completed cells only.");
-                                }
-                            }
-                            EvalOutcome::LintError => {}
-                        }
+                        finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
                     }
                     Err(error) => {
                         let diag =
@@ -923,6 +929,7 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
 :show NUMBER         Read a history cell with line numbers, without running it
 :edit NUMBER         Open a history entry for editing without running it
 :save NUMBERS PATH   Write selected history cells to a new source file
+:load PATH           Evaluate trusted source as one cell in the live session
 :record PATH         Save each successful cell to a new journal\n:restore PATH        Replay a journal in a fresh session (runs its code)\n:stop                Finish recording\n:reset               Start a fresh session
 :quit                Exit the REPL"
         ),
@@ -1094,11 +1101,79 @@ fn command_path(argument: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(path))
 }
 
+fn read_cell_file(path: &Path) -> Result<String, String> {
+    if !path
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("give a regular source file".into());
+    }
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut source = Vec::new();
+    file.take((MAX_CELL_BYTES + 1) as u64)
+        .read_to_end(&mut source)
+        .map_err(|error| error.to_string())?;
+    if source.len() > MAX_CELL_BYTES {
+        return Err("source exceeds 256 KiB; run it with ject PATH instead".into());
+    }
+    String::from_utf8(source).map_err(|_| "source is not valid UTF-8".into())
+}
+
+fn load_cell(
+    argument: &str,
+    interpreter: &mut Interpreter,
+    linter: &mut Linter,
+    renderer: &diagnostic::DiagnosticRenderer,
+    interrupt: &AtomicBool,
+) -> Option<(String, EvalOutcome)> {
+    let (path, source) = match command_path(argument).and_then(|path| {
+        read_cell_file(&path)
+            .map(|source| (path.clone(), source))
+            .map_err(|error| format!("{path:?}: {error}"))
+    }) {
+        Ok(cell) => cell,
+        Err(error) => {
+            eprintln!("Cannot load source: {error}");
+            return None;
+        }
+    };
+    let tokens: PositionedTokens = Lexer::new(&source)
+        .tokenize_with_positions()
+        .into_iter()
+        .map(|token| (token.token, token.position))
+        .collect();
+    let statements = match Parser::new(tokens.clone()).parse_interactive() {
+        Ok(Some(statements)) if !statements.is_empty() => statements,
+        Ok(_) => {
+            eprintln!("Cannot load {path:?}: incomplete or empty source. Nothing ran.");
+            return None;
+        }
+        Err(error) => {
+            let diag = diagnostic::parse_diagnostic(&error.message, error.line, error.column);
+            renderer.render(&diag, Some(&format!("{path:?}")), Some(&source));
+            return None;
+        }
+    };
+    if interrupt.load(Ordering::Relaxed) {
+        eprintln!("Load cancelled. Nothing ran.");
+        return None;
+    }
+    let outcome = evaluate(&source, statements, tokens, interpreter, linter, renderer);
+    match outcome {
+        EvalOutcome::Complete => println!("Loaded {path:?}."),
+        EvalOutcome::LintError => eprintln!("Cannot load {path:?}: nothing ran."),
+        EvalOutcome::RuntimeError => {
+            eprintln!("Stopped loading {path:?}; earlier effects were not undone.")
+        }
+    }
+    Some((source, outcome))
+}
+
 fn restore_session(
     saved: SavedSession,
     interpreter: &mut Interpreter,
     linter: &mut Linter,
-    cwd: Option<&Path>,
     renderer: &diagnostic::DiagnosticRenderer,
     interrupt: &AtomicBool,
 ) -> bool {
@@ -1144,15 +1219,7 @@ fn restore_session(
             eprintln!("Restore cancelled after {index} of {count} cells.");
             return index != 0;
         }
-        let outcome = evaluate(
-            &source,
-            statements,
-            tokens,
-            interpreter,
-            linter,
-            cwd,
-            renderer,
-        );
+        let outcome = evaluate(&source, statements, tokens, interpreter, linter, renderer);
         if outcome != EvalOutcome::Complete {
             eprintln!(
                 "Restore stopped at cell {} of {count}. Earlier effects were not undone.",
@@ -1172,22 +1239,45 @@ enum EvalOutcome {
     RuntimeError,
 }
 
+fn finish_evaluation(
+    outcome: EvalOutcome,
+    source: &str,
+    session_started: &mut bool,
+    journal: &mut Option<Journal>,
+) {
+    match outcome {
+        EvalOutcome::Complete => {
+            *session_started = true;
+            if let Some(active) = journal {
+                if let Err(error) = active.push(source) {
+                    eprintln!(
+                        "Recording stopped: {error}. The live session is not fully recorded."
+                    );
+                    *journal = None;
+                }
+            }
+        }
+        EvalOutcome::RuntimeError => {
+            *session_started = true;
+            if journal.take().is_some() {
+                eprintln!("Recording stopped after a runtime error. The journal preserves earlier completed cells only.");
+            }
+        }
+        EvalOutcome::LintError => {}
+    }
+}
+
 fn evaluate(
     source: &str,
     statements: Vec<ject::ast::Stmt>,
     tokens: PositionedTokens,
     interpreter: &mut Interpreter,
     linter: &mut Linter,
-    cwd: Option<&Path>,
     renderer: &diagnostic::DiagnosticRenderer,
 ) -> EvalOutcome {
     let mut candidate = linter
         .clone()
         .with_tokens_and_source(tokens, source.to_string());
-    let source_path = cwd.map(|path| path.join(".ject-repl.ject"));
-    if let Some(path) = &source_path {
-        candidate = candidate.with_source_path(path.clone());
-    }
     let (diagnostics, has_errors) = candidate.lint_repl(&statements);
     for diag in &diagnostics {
         if diag.level == diagnostic::DiagnosticLevel::Error {
@@ -1219,9 +1309,6 @@ fn evaluate(
             candidate = linter
                 .clone()
                 .with_tokens_and_source(tokens, source.to_string());
-            if let Some(path) = source_path {
-                candidate = candidate.with_source_path(path);
-            }
             let _ = candidate.lint_repl(&statements[..completed]);
         }
     }

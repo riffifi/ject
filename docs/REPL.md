@@ -79,6 +79,16 @@ expect it. Piped input uses the default behavior with or without `--cell`.
 
 ## Save and resume experiments
 
+Use **`:load PATH`** to run a trusted Ject source file as one cell inside the
+live session, not as a separate process. For example, `:load "my scratch.ject"`
+loads a file you exported with `:save`. Its definitions stay available and can
+use existing bindings. Relative imports resolve from the directory where you
+started the REPL, just like handwritten cells, not from the source file's
+directory. A parse or lint error runs nothing; if execution fails, earlier
+effects are not undone. Source files must be UTF-8 and at most 256 KiB. Loaded
+source is not added to history; if you opt in to recording, successful loads
+are recorded by value as cells, not by file path.
+
 Start in a fresh session (or use `:reset`), then run `:record lab.jrep`.
 Each successfully run cell is saved immediately, preserving its original
 line breaks. Use `:stop` to finish without exiting. Recording is explicit,

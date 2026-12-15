@@ -273,6 +273,58 @@ fn runtime_error_stops_recording_before_the_session_can_diverge() {
 }
 
 #[test]
+fn load_evaluates_in_live_scope_and_journal_keeps_a_copy_not_a_path() {
+    let root = Scratch::new();
+    let nested = root.0.join("examples");
+    std::fs::create_dir(&nested).unwrap();
+    let source = nested.join("starter file.ject");
+    std::fs::write(root.0.join("maths.ject"), "export const offset = 2\n").unwrap();
+    std::fs::write(
+        &source,
+        "import {offset} from \"./maths.ject\"\nfn answer() return factor + offset end\n",
+    )
+    .unwrap();
+    let (out, err) = repl_in(
+        ":record saved.jrep\nlet factor = 40\n:load \"examples/starter file.ject\"\n:history maths\nanswer()\n:stop\nexit\n",
+        &root.0,
+    );
+    assert!(err.is_empty(), "{err}");
+    assert!(
+        out.contains("Loaded \"examples/starter file.ject\"."),
+        "{out}"
+    );
+    assert!(out.contains("No matching history entries."), "{out}");
+    assert!(out.contains("42\n"), "{out}");
+    std::fs::remove_file(source).unwrap();
+    let (out, err) = repl_in(":restore saved.jrep\nanswer()\nexit\n", &root.0);
+    assert!(err.is_empty(), "{err}");
+    assert!(out.contains("Restored 3 completed cells."), "{out}");
+    assert_eq!(out.matches("42\n").count(), 2, "{out}");
+}
+
+#[test]
+fn load_does_not_run_invalid_or_oversized_source() {
+    let root = Scratch::new();
+    std::fs::write(root.0.join("parse.ject"), "print 777\nlet =\n").unwrap();
+    std::fs::write(root.0.join("lint.ject"), "print 888\nmissing_name\n").unwrap();
+    std::fs::write(root.0.join("large.ject"), "#é".repeat(100_000)).unwrap();
+    let (out, err) = repl_in(
+        "let retained = 42\n:load parse.ject\n:load lint.ject\n:load large.ject\n:load .\nretained\nexit\n",
+        &root.0,
+    );
+    assert!(
+        err.contains("parse.ject") && err.contains("missing_name"),
+        "{err}"
+    );
+    assert!(
+        err.contains("source exceeds 256 KiB") && err.contains("regular source file"),
+        "{err}"
+    );
+    assert!(!out.contains("777\n") && !out.contains("888\n"), "{out}");
+    assert!(out.contains("42\n"), "{out}");
+}
+
+#[test]
 fn show_previews_numbered_history_without_evaluating_it() {
     let (out, err) = repl(concat!(
         "fn visited()\n",

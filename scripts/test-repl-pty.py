@@ -100,12 +100,18 @@ def main(executable):
             encoding="utf-8",
         )
         (package / "lib.ject").write_text("export const value = 42\n", encoding="utf-8")
+        (project / "quick check.ject").write_text("fn from_file() return récital + 1 end\n", encoding="utf-8")
         with Session(executable, root) as repl:
             repl.send(":impo\t ans\t\r")
             repl.expect(rb'  import "answer"\r\n')
             repl.prompt()
             repl.send("let récital = 41\r")
             repl.prompt()
+            repl.send(':loa\t "quick check.ject"\r')
+            repl.expect(rb'Loaded "quick check.ject"\.')
+            repl.prompt()
+            repl.send("from_file()\r")
+            repl.result(42)
             repl.send("réc\t + 1\r")
             repl.result(42)
             repl.send("réc\x1b[C + 1\r")
