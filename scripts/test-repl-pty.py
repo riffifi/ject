@@ -7,6 +7,7 @@ import pty
 import re
 import select
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -43,7 +44,9 @@ class Session:
             if not chunk:
                 raise AssertionError(f"REPL exited before {pattern!r}: {self.pending[-2048:]!r}")
             self.pending += chunk
+        before = self.pending[:match.start()]
         self.pending = self.pending[match.end():]
+        return before
 
     def prompt(self):
         self.expect(rb">> ")
@@ -82,6 +85,60 @@ class Session:
                 os.waitpid(self.pid, 0)
         finally:
             os.close(self.fd)
+
+
+def project_workflow(executable, project):
+    root = project / "roundtrip"
+    root.mkdir()
+    exported = root / "saved draft.ject"
+    with Session(executable, root) as repl:
+        repl.send(":imports ans\r")
+        repl.expect(rb'  import "answer"\r\n')
+        repl.fresh_prompt()
+        repl.send('import {value} from "answer"\r')
+        repl.fresh_prompt()
+        repl.send("let computed = value * 2; print computed\r")
+        repl.result(84)
+        repl.send(":show 1\r")
+        repl.expect(rb"\| let computed = value \* 2; print computed")
+        repl.fresh_prompt()
+        repl.send(':save 2,1 "saved draft.ject"\r')
+        before = repl.expect(rb'Saved 2 cells to "saved draft\.ject"\.')
+        assert b"\r\n84\r\n" not in before, before
+        repl.fresh_prompt()
+        repl.finish()
+
+    script = subprocess.run(
+        [executable, exported.name], cwd=root, capture_output=True, timeout=8, check=True
+    )
+    assert script.stdout == b"84\n" and not script.stderr, script
+
+    with Session(executable, root) as repl:
+        repl.send(":record run.jrep\r")
+        repl.expect(rb"Recording completed cells")
+        repl.fresh_prompt()
+        repl.send(':check "sav\t\r')
+        before = repl.expect(rb'Checked "saved draft\.ject"\. Nothing ran\.')
+        assert b"\r\n84\r\n" not in before, before
+        repl.fresh_prompt()
+        repl.send(':load "sav\t\r')
+        repl.expect(rb"\r\n84\r\n")
+        repl.expect(rb'Loaded "saved draft\.ject"\.')
+        repl.fresh_prompt()
+        repl.send(":stop\r")
+        repl.expect(rb"Recording stopped \(1 completed cells\)\.")
+        repl.fresh_prompt()
+        repl.finish()
+
+    exported.unlink()
+    with Session(executable, root) as repl:
+        repl.send(":restore run.jrep\r")
+        repl.expect(rb"\r\n84\r\n")
+        repl.expect(rb"Restored 1 completed cells\.")
+        repl.fresh_prompt()
+        repl.send("computed - 42\r")
+        repl.result(42)
+        repl.finish()
 
 
 def main(executable):
@@ -261,7 +318,8 @@ def main(executable):
             repl.send("checkpoint + 1\r")
             repl.result(42)
             repl.finish()
-    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, safe history recall, and crash recovery passed.")
+        project_workflow(executable, project)
+    print("REPL PTY: Unicode hints and Tab, import and member completion, multiline, both Ctrl+C modes, inspection, EOF, history, whole-cell editing, safe history recall, crash recovery, and project export/check/load/restore passed.")
 
 
 if __name__ == "__main__":
