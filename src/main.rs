@@ -38,6 +38,27 @@ fn main() {
         "--version" | "-V" => {
             println!("ject {}", env!("CARGO_PKG_VERSION"));
         }
+        "--explain" => match &args[1..] {
+            [code] => match diagnostic::explain(code) {
+                Some(explanation) => println!("{explanation}"),
+                None => {
+                    emit_cli_error(
+                        "E4001",
+                        format!("no explanation available for {code:?}"),
+                        Some("see the original diagnostic for details"),
+                    );
+                    std::process::exit(2);
+                }
+            },
+            _ => {
+                emit_cli_error(
+                    "E4001",
+                    "expected one diagnostic code",
+                    Some("run ject --explain E3101"),
+                );
+                std::process::exit(2);
+            }
+        },
         "--introspect" => {
             println!("{}", stdlib::introspect_native_kernel_json());
         }
@@ -374,6 +395,7 @@ USAGE:
     ject bootstrap --help      Install and use the Ject-written compiler
     ject run-artifact FILE [--native-project DIR] [-- args...]  Run an experimental compiled AST artifact
     ject check                Check the current package
+    ject --explain CODE       Explain a diagnostic code
     ject test                 Run tests/*.ject in the current package
     ject install [--locked]   Resolve, lock, and build dependencies
     ject native list          Show native dependencies and their trust state

@@ -308,8 +308,10 @@ impl Linter {
             self.scopes.push(HashMap::new());
         }
 
-        // Make sure built-in functions are always available
+        // Refresh the implicit built-ins without reporting their repeated
+        // registration as redeclarations in the user's cell.
         self.add_builtin_functions();
+        self.warnings.clear();
 
         self.in_function = false;
         self.in_loop = false;
@@ -348,6 +350,11 @@ impl Linter {
         for warning in &self.warnings {
             let mut diagnostic =
                 Diagnostic::warning(warning.message.clone()).with_code("W2001".to_string());
+            if warning.message.starts_with("unused variable `") {
+                diagnostic = diagnostic.with_help(
+                    "remove the unused binding or prefix its name with `_` to keep it".into(),
+                );
+            }
             if let Some(pos) = &warning.position {
                 diagnostic = diagnostic.with_location(pos.line, pos.column);
                 // Add source line context

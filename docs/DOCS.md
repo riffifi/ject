@@ -875,6 +875,9 @@ error[E2001]: undefined variable `naem`
   = help: did you mean `name`?
 ```
 
+For a longer explanation of a supported diagnostic, run
+`ject --explain E2001` from your shell or `:explain E2001` in the REPL.
+
 Codes identify the subsystem:
 
 | Range | Area |

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Use `:explain CODE` in the REPL or `ject --explain CODE` in your shell for
+  examples and fixes for common diagnostics.
+- The REPL displays checker warnings without blocking evaluation. Diagnostics
+  identify the loaded file or journal cell when evaluating saved source.
+
 ## 1.0.3
 
 - Opt in to REPL session recording with `:record` and replay a journal in a
