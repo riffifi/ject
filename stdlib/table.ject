@@ -12,7 +12,7 @@
 #   +-------+-------+
 #
 # Or, if your data is already an array of dictionaries (e.g. loaded from JSON),
-# use from_dicts to derive the headers automatically:
+# use render_dicts to derive the headers automatically:
 #
 #   let rows = [{"name": "Alice", "score": 92}, {"name": "Bob", "score": 81}]
 #   print(t.render_dicts(rows))
@@ -25,7 +25,10 @@ fn column_widths(headers, rows)
         widths = push(widths, len(to_string(h)))
     end
 
+    let row_index = 0
     for row in rows do
+        assert(type_of(row) == "array", "table row " + row_index + " must be an array")
+        assert(len(row) == len(headers), "table row " + row_index + " must have " + len(headers) + " cells")
         let i = 0
         for cell in row do
             let cell_width = len(to_string(cell))
@@ -34,6 +37,7 @@ fn column_widths(headers, rows)
             end
             i = i + 1
         end
+        row_index = row_index + 1
     end
 
     return widths
