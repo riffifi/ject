@@ -643,13 +643,22 @@ impl Hinter for ReplHelper {
             return None;
         }
         let (start, candidates) = self.candidates(line, false);
-        match candidates.as_slice() {
-            [candidate] if start < pos => candidate
-                .strip_prefix(&line[start..])
-                .filter(|suffix| !suffix.is_empty())
-                .map(str::to_owned),
-            _ => None,
-        }
+        let prefix = line.get(start..pos).filter(|prefix| !prefix.is_empty())?;
+        let first = candidates.first()?.strip_prefix(prefix)?;
+        let shared = candidates
+            .iter()
+            .skip(1)
+            .try_fold(first, |shared, candidate| {
+                let suffix = candidate.strip_prefix(prefix)?;
+                let bytes = shared
+                    .chars()
+                    .zip(suffix.chars())
+                    .take_while(|(left, right)| left == right)
+                    .map(|(ch, _)| ch.len_utf8())
+                    .sum::<usize>();
+                Some(&shared[..bytes])
+            })?;
+        (!shared.is_empty()).then(|| shared.to_owned())
     }
 }
 impl Highlighter for ReplHelper {
@@ -1429,7 +1438,11 @@ fn inspect_path(display: &str, value: &Value, path: &[InspectPart], action: &str
     let Some((part, rest)) = path.split_first() else {
         match action {
             ":members" => list_members(display, value),
-            ":inspect" => println!("{display}: {} = {}", value.type_name(), preview(value)),
+            ":inspect" => println!(
+                "{display}: {} = {}",
+                value.type_name(),
+                terminal_preview(value)
+            ),
             _ => println!("{display}: {}", value.type_name()),
         }
         return true;
@@ -1766,7 +1779,13 @@ fn evaluate(
     let mut completed = 0;
     let mut outcome = EvalOutcome::Complete;
     match interpreter.interpret_repl_record(&statements, &mut completed) {
-        Ok(Some(result)) => println!("{}", preview(&result)),
+        Ok(Some(result)) => {
+            if std::io::stdout().is_terminal() {
+                println!("{} = {}", result.type_name(), terminal_preview(&result));
+            } else {
+                println!("{}", preview(&result));
+            }
+        }
         Ok(_) => {}
         Err(error) => {
             outcome = EvalOutcome::RuntimeError;
@@ -1795,6 +1814,15 @@ fn evaluate(
     candidate.retain_repl_bindings(&live);
     *linter = candidate;
     outcome
+}
+
+fn terminal_preview(value: &Value) -> String {
+    let plain = preview(value);
+    if std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none() {
+        color_source(&plain)
+    } else {
+        plain
+    }
 }
 
 /// Bounded, stable terminal output. Depth and item budgets also cover cycles in
