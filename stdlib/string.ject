@@ -296,23 +296,35 @@ end
 
 # Conversion utilities
 export fn extract_numbers(str)
+    const digits = "0123456789"
     let result = []
     let current = ""
-    let i = 0
-    while i < len(str) do
-        let ch = char_at(str, i)
-        if is_numeric(ch) or ch == "." or (ch == "-" and len(current) == 0) then
+    let has_digit = false
+    let has_dot = false
+    for ch in split(str, "")
+        if ch in digits
             current = current + ch
-        else
-            if len(current) > 0 then
-                result = push(result, to_float(current))
-                current = ""
-            end
+            has_digit = true
+            continue
         end
-        i = i + 1
+        if ch == "." and not has_dot
+            current = current + ch
+            has_dot = true
+            continue
+        end
+        if ch == "-" and current == ""
+            current = ch
+            continue
+        end
+        if has_digit
+            result.push(to_float(current))
+        end
+        current = ""
+        has_digit = false
+        has_dot = false
     end
-    if len(current) > 0 then
-        result = push(result, to_float(current))
+    if has_digit
+        result.push(to_float(current))
     end
     return result
 end

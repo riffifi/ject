@@ -1659,6 +1659,18 @@ assert(s.capitalize("hello") == "Hello", "capitalize from stdlib/string.ject")
     }
 
     #[test]
+    fn extract_numbers_ignores_standalone_punctuation() {
+        let result = run(r#"
+import "string" as text
+assert(text.extract_numbers("Draft - latency 12.5 ms. Change -.75.") == [12.5, -0.75])
+assert(text.extract_numbers("... - . -.") == [])
+assert(text.extract_numbers("Range 1-2; then -3 and .5") == [1.0, 2.0, -3.0, 0.5])
+assert(text.extract_numbers("Value 42.") == [42.0])
+"#);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn test_introspect_emits_json() {
         let j = crate::stdlib::introspect_native_kernel_json();
         assert!(j.contains("native_modules"));
