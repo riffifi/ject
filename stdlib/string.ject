@@ -244,14 +244,7 @@ export fn is_alpha(str)
 end
 
 export fn word_count(str)
-    let words = split(str, " ")
-    let cnt = 0
-    for word in words do
-        if len(trim(word)) > 0 then
-            cnt = cnt + 1
-        end
-    end
-    return cnt
+    return _word_count(str)
 end
 
 export fn sentence_count(str)

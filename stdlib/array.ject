@@ -191,22 +191,21 @@ export fn rotate_left(arr, n)
     if len(arr) == 0 then
         return arr
     end
-    let actual_n = n % len(arr)
-    if actual_n == 0 then
+    let offset = n % len(arr)
+    if offset < 0 then
+        offset = offset + len(arr)
+    end
+    if offset == 0 then
         return arr
     end
-    return concat(drop(arr, actual_n), take(arr, actual_n))
+    return concat(drop(arr, offset), take(arr, offset))
 end
 
 export fn rotate_right(arr, n)
     if len(arr) == 0 then
         return arr
     end
-    let actual_n = n % len(arr)
-    if actual_n == 0 then
-        return arr
-    end
-    return concat(take(arr, len(arr) - actual_n), drop(arr, len(arr) - actual_n))
+    return rotate_left(arr, -(n % len(arr)))
 end
 
 # Modification
@@ -285,18 +284,25 @@ export fn range_arr(st, en, incr)
     if incr == nil then
         incr = 1
     end
+    for value in [st, en, incr] do
+        assert(type_of(value) == "integer" or type_of(value) == "float", "range_arr requires numeric bounds and step")
+        assert(value == value and value != inf and value != -inf, "range_arr requires finite bounds and step")
+    end
+    assert(incr != 0, "range_arr step must not be zero")
+    let integer_range = type_of(st) == "integer" and type_of(en) == "integer" and type_of(incr) == "integer"
+    const max_integer = 9223372036854775807
+    const min_integer = -max_integer - 1
     let result = []
     let i = st
-    if incr > 0 then
-        while i < en do
-            result = push(result, i)
-            i = i + incr
+    while (incr > 0 and i < en) or (incr < 0 and i > en) do
+        result.push(i)
+        # Overflow on an integer step would put the next value beyond the endpoint.
+        if integer_range and ((incr > 0 and i > max_integer - incr) or (incr < 0 and i < min_integer - incr))
+            break
         end
-    else
-        while i > en do
-            result = push(result, i)
-            i = i + incr
-        end
+        let next = i + incr
+        assert(next != i, "range_arr step is too small to advance")
+        i = next
     end
     return result
 end

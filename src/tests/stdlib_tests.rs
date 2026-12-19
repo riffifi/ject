@@ -171,6 +171,35 @@ mod tests {
     }
 
     #[test]
+    fn array_rotations_and_range_steps() {
+        let result = run(r#"
+import "array" as arrays
+let items = [1, 2, 3]
+assert(arrays.rotate_left(items, -1) == [3, 1, 2])
+assert(arrays.rotate_right(items, -4) == [2, 3, 1])
+assert(arrays.rotate_right(items, 1) == [3, 1, 2])
+assert(arrays.rotate_right([], -1) == [])
+assert(items == [1, 2, 3])
+assert(arrays.range_arr(3, 0, -1) == [3, 2, 1])
+assert(arrays.range_arr(0, 1, 0.25) == [0, 0.25, 0.5, 0.75])
+let max_int = 9223372036854775807
+let min_int = -max_int - 1
+assert(arrays.range_arr(max_int - 1, max_int, 2) == [max_int - 1])
+assert(arrays.range_arr(min_int + 1, min_int, -2) == [min_int + 1])
+let rejected = 0
+for args in [[3, 0, 0], [1e20, 2e20, 1], [0, inf, 1]]
+    try
+        arrays.range_arr(args[0], args[1], args[2])
+    catch _error
+        rejected = rejected + 1
+    end
+end
+assert(rejected == 3)
+"#);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn test_len_array() {
         let result = run("assert(len([1, 2, 3, 4, 5]) == 5, \"len should be 5\")");
         assert!(result.is_ok());
@@ -1683,6 +1712,17 @@ assert(s.capitalize("hello") == "Hello", "capitalize from stdlib/string.ject")
     }
 
     #[test]
+    fn word_count_handles_unicode_whitespace() {
+        let result = run(r#"
+import "string" as text
+assert(text.word_count("  Café\t東京\r\nworld\u00a0again ") == 4)
+assert(text.word_count("\n\t\u2003") == 0)
+assert(text.word_count("") == 0)
+"#);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn extract_numbers_ignores_standalone_punctuation() {
         let result = run(r#"
 import "string" as text
@@ -1690,6 +1730,25 @@ assert(text.extract_numbers("Draft - latency 12.5 ms. Change -.75.") == [12.5, -
 assert(text.extract_numbers("... - . -.") == [])
 assert(text.extract_numbers("Range 1-2; then -3 and .5") == [1.0, 2.0, -3.0, 0.5])
 assert(text.extract_numbers("Value 42.") == [42.0])
+"#);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn table_reports_malformed_row_widths() {
+        let result = run(r#"
+import "table" as table
+import "string" as text
+assert(table.render(["Name"], [["Ada"]]) == "+------+\n| Name |\n+------+\n| Ada  |\n+------+")
+for invalid in [[], [1, 2]]
+    let rejected = false
+    try
+        table.render(["Name"], [["Ada"], invalid])
+    catch error
+        rejected = text.contains_str(error, "table row 1 must have 1 cells")
+    end
+    assert(rejected)
+end
 "#);
         assert!(result.is_ok(), "{result:?}");
     }
