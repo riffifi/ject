@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 1.1.0
+
+- See type and size previews for bindings and nested members in completion.
+  Accept inline code with Right Arrow. When name completion has no suffix,
+  the REPL can suggest a matching recent history entry.
+- See the name, type, and value when an interactive cell ends in a declaration.
+  Function previews show bounded signatures, with ellipses for complex defaults.
+- Distinguish declarations, calls, operators, and delimiters by color. Obey
+  `NO_COLOR` for interactive display.
+- Get a correction for a mistyped command, help topic, or inspection target when
+  there is a unique nearby match.
+- Keep wide collection previews bounded and avoid sorting every entry in a
+  large dictionary, set, or module.
+- Keep interpolation between finite endpoints stable across large ranges.
+- Follow a verified first REPL session in the README.
+
 ## 1.0.6
 
 - Interactive REPL results show their runtime type. Value previews use syntax
