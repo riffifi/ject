@@ -41,13 +41,12 @@ export PATH="$HOME/.local/bin:$PATH"
 ject --version
 ```
 
-Use `jectup update` to upgrade, `jectup update v1.0.0` to select a published
+Use `jectup update` to upgrade, `jectup update v1.0.6` to select a published
 version, and `jectup uninstall` to remove the installation. The installer
 supports x64 and ARM64 on glibc-based Linux and on macOS.
 
-On Windows, run these commands in PowerShell. The installer uses a native
-x64 or ARM64 executable when that architecture is available for the
-selected release (v1.0.0 ships Windows x64 only):
+On Windows, run these commands in PowerShell. The current release ships native
+executables for x64 and ARM64.
 
 ```powershell
 Invoke-WebRequest https://github.com/riffifi/ject/releases/latest/download/install.ps1 -OutFile install.ps1
@@ -84,7 +83,17 @@ Open the REPL:
 ject
 ```
 
-See the [REPL guide](docs/REPL.md) for multiline input, live completion and inspection.
+Enter these lines at the prompt:
+
+```ject
+let shipment = {item: "notebook", quantity: 6}
+shipment.quantity * 7
+```
+
+The expression displays `integer = 42` in a terminal. Type `:inspect shipment`
+to see the whole value. Try `shipment.qu` followed by Tab to complete the field
+name. Use `:help keys` for shortcuts or see the [REPL guide](docs/REPL.md) for
+multiline input, completion, and inspection.
 
 Run a file:
 
@@ -329,11 +338,11 @@ with your Ject version and the smallest example that shows the problem.
 
 ## Project status
 
-Ject is usable but still pre-1.0. Minor releases may include documented breaking
-changes; patch releases remain compatible within their minor line. See the
-[compatibility policy](docs/COMPATIBILITY.md). Registry archives and lockfiles are
-integrity-checked; native plugins execute with the permissions of the Ject process and
-must be treated as trusted code.
+Ject follows semantic versioning. Minor releases can add features and patch
+releases preserve documented behavior while fixing bugs. See the
+[compatibility policy](docs/COMPATIBILITY.md) for the version contract. Registry
+archives and lockfiles are integrity-checked. Native plugins run with the
+permissions of the Ject process, so use plugins you trust.
 
 ## License
 
