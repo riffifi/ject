@@ -7,6 +7,7 @@
 - The REPL displays checker warnings without blocking evaluation. Diagnostics
   identify the loaded file or journal cell when evaluating saved source.
 - Bindings that replace a built-in name retain their mutability across REPL cells.
+- The checker displays typo suggestions below the highlighted source in its help section.
 
 ## 1.0.3
 

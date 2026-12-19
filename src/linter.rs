@@ -246,47 +246,7 @@ impl Linter {
             }
         }
 
-        // Convert to diagnostics
-        let mut diagnostics = Vec::new();
-        let mut has_errors = false;
-
-        for error in &self.errors {
-            has_errors = true;
-            let mut diagnostic = Diagnostic::error(error.message.clone())
-                .with_code(Self::error_code(&error.message).to_string());
-            if Self::error_code(&error.message) == "E3101" {
-                diagnostic = diagnostic.with_help(
-                    "check the import path, package dependency, and exported name".into(),
-                );
-            } else if error.message.contains("immutable binding") {
-                diagnostic = diagnostic.with_help(
-                    "declare a mutable binding with `let` if this value must be reassigned".into(),
-                );
-            }
-            if let Some(pos) = &error.position {
-                diagnostic = diagnostic.with_location(pos.line, pos.column);
-                // Add source line context
-                if let Some(source_line) = self.get_source_line(pos.line) {
-                    diagnostic = diagnostic.with_source_line(source_line);
-                }
-            }
-            diagnostics.push(diagnostic);
-        }
-
-        for warning in &self.warnings {
-            let mut diagnostic =
-                Diagnostic::warning(warning.message.clone()).with_code("W2001".to_string());
-            if let Some(pos) = &warning.position {
-                diagnostic = diagnostic.with_location(pos.line, pos.column);
-                // Add source line context
-                if let Some(source_line) = self.get_source_line(pos.line) {
-                    diagnostic = diagnostic.with_source_line(source_line);
-                }
-            }
-            diagnostics.push(diagnostic);
-        }
-
-        (diagnostics, has_errors)
+        self.diagnostics()
     }
 
     /// Evaluation may stop midway through a submission. Discard names that
@@ -329,18 +289,30 @@ impl Linter {
 
         // Don't check for unused variables in REPL mode - they might be used later
 
-        // Convert to diagnostics
-        let mut diagnostics = Vec::new();
-        let mut has_errors = false;
+        self.diagnostics()
+    }
+
+    fn diagnostics(&self) -> (Vec<Diagnostic>, bool) {
+        let mut diagnostics = Vec::with_capacity(self.errors.len() + self.warnings.len());
 
         for error in &self.errors {
-            has_errors = true;
-            let mut diagnostic = Diagnostic::error(error.message.clone())
-                .with_code(Self::error_code(&error.message).to_string());
-            if Self::error_code(&error.message) == "E3101" {
-                diagnostic = diagnostic.with_help(
-                    "check the import path, package dependency, and exported name".into(),
-                );
+            let (message, help) = error
+                .message
+                .split_once("\n  help: ")
+                .map_or((error.message.as_str(), None), |(message, help)| {
+                    (message, Some(help))
+                });
+            let code = Self::error_code(message);
+            let mut diagnostic = Diagnostic::error(message.to_owned()).with_code(code.into());
+            let help = help.or_else(|| match code {
+                "E3101" => Some("check the import path, package dependency, and exported name"),
+                _ if message.contains("immutable binding") => {
+                    Some("declare a mutable binding with `let` if this value must be reassigned")
+                }
+                _ => None,
+            });
+            if let Some(help) = help {
+                diagnostic = diagnostic.with_help(help.to_owned());
             }
             if let Some(pos) = &error.position {
                 diagnostic = diagnostic.with_location(pos.line, pos.column);
@@ -370,7 +342,7 @@ impl Linter {
             diagnostics.push(diagnostic);
         }
 
-        (diagnostics, has_errors)
+        (diagnostics, !self.errors.is_empty())
     }
 
     fn push_scope(&mut self) {

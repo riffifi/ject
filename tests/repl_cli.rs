@@ -535,3 +535,12 @@ fn assignments_keep_live_mutability_when_a_cell_shadows_builtins() {
     assert!(output_lines(&out).any(|line| line == "42"), "{out}");
     assert!(output_lines(&out).any(|line| line == "43"), "{out}");
 }
+
+#[test]
+fn typo_suggestions_appear_after_the_source_excerpt() {
+    let (_, err) = repl("let name = 1\nnaem\nexit\n");
+    let heading = err.find("undefined variable `naem`").unwrap();
+    let source = err.find("| naem").unwrap();
+    let help = err.find("= help: did you mean `name`?").unwrap();
+    assert!(heading < source && source < help, "{err}");
+}
