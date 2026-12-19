@@ -1779,7 +1779,13 @@ fn evaluate(
     let mut completed = 0;
     let mut outcome = EvalOutcome::Complete;
     match interpreter.interpret_repl_record(&statements, &mut completed) {
-        Ok(Some(result)) => println!("{}", terminal_preview(&result)),
+        Ok(Some(result)) => {
+            if std::io::stdout().is_terminal() {
+                println!("{} = {}", result.type_name(), terminal_preview(&result));
+            } else {
+                println!("{}", preview(&result));
+            }
+        }
         Ok(_) => {}
         Err(error) => {
             outcome = EvalOutcome::RuntimeError;

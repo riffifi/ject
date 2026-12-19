@@ -71,6 +71,8 @@ secrets directly: even with disk history disabled, terminal scrollback can
 retain them.
 
 
+In an interactive terminal, expression results show their runtime type, such
+as `integer = 42`. The `print` statement writes the values it is given.
 Input and value previews use the terminal palette. Set `NO_COLOR=1` for
 plain output. Piped results remain plain text.
 

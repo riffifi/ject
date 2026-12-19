@@ -59,9 +59,9 @@ class Session:
         digits = str(number).encode()
         colored = rb"\x1b\[33m" + digits + rb"\x1b\[0m"
         if preview:
-            value = digits if "NO_COLOR" in os.environ else colored
+            value = rb"integer = " + (digits if "NO_COLOR" in os.environ else colored)
         else:
-            value = rb"(?:" + digits + rb"|" + colored + rb")"
+            value = rb"(?:[a-zA-Z_ ]+ = )?(?:" + digits + rb"|" + colored + rb")"
         self.expect(rb"\r\n" + value + rb"\r\n")
         self.prompt()
 
