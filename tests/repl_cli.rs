@@ -483,6 +483,7 @@ fn evaluation_displays_actionable_warnings_without_rejecting_the_cell() {
     ));
     assert!(err.contains("unused variable `spare`"), "{err}");
     assert!(err.contains("prefix its name"), "{err}");
+    assert!(err.contains("^^^^^"), "{err}");
     assert!(output_lines(&out).any(|line| line == "42"), "{out}");
 }
 
@@ -543,4 +544,5 @@ fn typo_suggestions_appear_after_the_source_excerpt() {
     let source = err.find("| naem").unwrap();
     let help = err.find("= help: did you mean `name`?").unwrap();
     assert!(heading < source && source < help, "{err}");
+    assert!(err[source..help].contains("| ^^^^"), "{err}");
 }

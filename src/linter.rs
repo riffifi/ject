@@ -315,11 +315,7 @@ impl Linter {
                 diagnostic = diagnostic.with_help(help.to_owned());
             }
             if let Some(pos) = &error.position {
-                diagnostic = diagnostic.with_location(pos.line, pos.column);
-                // Add source line context
-                if let Some(source_line) = self.get_source_line(pos.line) {
-                    diagnostic = diagnostic.with_source_line(source_line);
-                }
+                diagnostic = self.with_diagnostic_location(diagnostic, pos);
             }
             diagnostics.push(diagnostic);
         }
@@ -333,16 +329,40 @@ impl Linter {
                 );
             }
             if let Some(pos) = &warning.position {
-                diagnostic = diagnostic.with_location(pos.line, pos.column);
-                // Add source line context
-                if let Some(source_line) = self.get_source_line(pos.line) {
-                    diagnostic = diagnostic.with_source_line(source_line);
-                }
+                diagnostic = self.with_diagnostic_location(diagnostic, pos);
             }
             diagnostics.push(diagnostic);
         }
 
         (diagnostics, !self.errors.is_empty())
+    }
+
+    fn with_diagnostic_location(
+        &self,
+        mut diagnostic: Diagnostic,
+        position: &crate::lexer::SourcePosition,
+    ) -> Diagnostic {
+        let identifier = self
+            .positioned_tokens
+            .iter()
+            .find_map(|(token, at)| match token {
+                crate::lexer::Token::Identifier(name)
+                    if (at.line, at.column) == (position.line, position.column) =>
+                {
+                    Some(name)
+                }
+                _ => None,
+            });
+        diagnostic = match identifier {
+            Some(name) => {
+                diagnostic.with_span(position.line, position.column, name.chars().count())
+            }
+            None => diagnostic.with_location(position.line, position.column),
+        };
+        if let Some(source_line) = self.get_source_line(position.line) {
+            diagnostic = diagnostic.with_source_line(source_line);
+        }
+        diagnostic
     }
 
     fn push_scope(&mut self) {
