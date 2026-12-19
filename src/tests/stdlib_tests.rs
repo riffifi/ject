@@ -1712,6 +1712,17 @@ assert(s.capitalize("hello") == "Hello", "capitalize from stdlib/string.ject")
     }
 
     #[test]
+    fn word_count_handles_unicode_whitespace() {
+        let result = run(r#"
+import "string" as text
+assert(text.word_count("  Café\t東京\r\nworld\u00a0again ") == 4)
+assert(text.word_count("\n\t\u2003") == 0)
+assert(text.word_count("") == 0)
+"#);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn extract_numbers_ignores_standalone_punctuation() {
         let result = run(r#"
 import "string" as text

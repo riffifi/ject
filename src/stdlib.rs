@@ -1079,7 +1079,7 @@ pub fn inject_module_file_builtins(module_stem: &str) -> HashMap<String, Value> 
             }
             h
         }
-        "string" => ["to_char_codes", "from_char_codes"]
+        "string" => ["to_char_codes", "from_char_codes", "word_count"]
             .into_iter()
             .map(|name| (name.to_owned(), Value::BuiltinFunction(name.to_owned())))
             .collect(),
@@ -2838,6 +2838,12 @@ pub fn call_builtin_function(name: &str, args: Vec<Value>) -> Result<Value, Runt
                 _ => Ok(Value::Bool(false)),
             }
         }
+        "word_count" => match args.as_slice() {
+            [Value::String(text)] => Ok(Value::Integer(text.split_whitespace().count() as i64)),
+            _ => Err(RuntimeError {
+                message: "word_count() requires exactly one string".into(),
+            }),
+        },
         "to_char_codes" => match args.as_slice() {
             [Value::String(text)] => Ok(Value::array(
                 text.chars()
