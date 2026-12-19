@@ -2018,6 +2018,18 @@ fn preview(value: &Value) -> String {
 fn render_preview(value: &Value, multiline: bool) -> String {
     use unicode_width::UnicodeWidthStr;
 
+    const MAX_ITEMS: usize = 12;
+
+    fn first_names<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+        let mut names: Vec<_> = names.collect();
+        if names.len() > MAX_ITEMS {
+            names.select_nth_unstable(MAX_ITEMS);
+            names.truncate(MAX_ITEMS);
+        }
+        names.sort_unstable();
+        names
+    }
+
     fn quote(mut value: &str) -> String {
         if let Some((end, _)) = value.char_indices().nth(160) {
             value = &value[..end];
@@ -2036,7 +2048,7 @@ fn render_preview(value: &Value, multiline: bool) -> String {
     where
         T: 'a,
     {
-        let n = 12.min(count).min(*budget);
+        let n = MAX_ITEMS.min(count).min(*budget);
         let mut result = Vec::new();
         for element in values.take(n) {
             if *budget == 0 {
@@ -2073,16 +2085,14 @@ fn render_preview(value: &Value, multiline: bool) -> String {
             ),
             Value::Dictionary(values) => {
                 let v = values.borrow();
-                let mut keys: Vec<_> = v.keys().collect();
-                keys.sort_unstable();
-                let body = items(keys.len(), keys.into_iter(), budget, multiline, |key, b| {
+                let keys = first_names(v.keys());
+                let body = items(v.len(), keys.into_iter(), budget, multiline, |key, b| {
                     format!("{}: {}", quote(key), next(&v[key], b))
                 });
                 format!("{{{body}}}")
             }
             Value::Collection(v) => {
-                let mut names: Vec<_> = v.iter().collect();
-                names.sort_unstable();
+                let names = first_names(v.iter());
                 format!(
                     "collection{{{}}}",
                     items(v.len(), names.into_iter(), budget, multiline, |s, b| {
@@ -2095,16 +2105,18 @@ fn render_preview(value: &Value, multiline: bool) -> String {
                 struct_name,
                 fields,
             } => {
-                let mut keys: Vec<_> = fields.keys().collect();
-                keys.sort_unstable();
-                let body = items(keys.len(), keys.into_iter(), budget, multiline, |key, b| {
-                    format!("{key}: {}", next(&fields[key], b))
-                });
+                let keys = first_names(fields.keys());
+                let body = items(
+                    fields.len(),
+                    keys.into_iter(),
+                    budget,
+                    multiline,
+                    |key, b| format!("{key}: {}", next(&fields[key], b)),
+                );
                 format!("{struct_name} {{{body}}}")
             }
             Value::ModuleObject(v) => {
-                let mut names: Vec<_> = v.keys().collect();
-                names.sort_unstable();
+                let names = first_names(v.keys());
                 format!(
                     "module {{{}}}",
                     items(v.len(), names.into_iter(), budget, multiline, |s, b| {
@@ -2286,6 +2298,19 @@ mod tests {
                 assert_eq!(visible, prefix);
             }
         }
+    }
+
+    #[test]
+    fn truncated_dictionary_preview_keeps_sorted_keys_and_omission_count() {
+        let value = Value::dictionary(
+            (0..30)
+                .rev()
+                .map(|n| (format!("key{n:02}"), Value::Integer(n)))
+                .collect(),
+        );
+        let output = preview(&value);
+        assert!(output.starts_with("{\"key00\": 0, \"key01\": 1"));
+        assert!(output.ends_with("\"key11\": 11, … +18}"));
     }
 
     #[test]
