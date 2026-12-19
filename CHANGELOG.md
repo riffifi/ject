@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Concurrent locked installs reuse a Git checkout published by another process
+  and clean up their temporary directories.
+- Bundled JNUM preserves finite `linspace` samples across large ranges and
+  returns a Ject error for invalid `clip` bounds.
+
 ## 1.0.4
 
 - Use `:explain CODE` in the REPL or `ject --explain CODE` in your shell for

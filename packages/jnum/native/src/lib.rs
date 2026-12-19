@@ -285,10 +285,17 @@ fn create(function: &str, args: &[Value]) -> Result<Value, String> {
             }
             let data = (0..count)
                 .map(|index| {
-                    if count <= 1 {
-                        start
+                    if index == 0 {
+                        return start;
+                    }
+                    if index == count - 1 {
+                        return stop;
+                    }
+                    let fraction = index as f64 / (count - 1) as f64;
+                    if start.is_sign_negative() == stop.is_sign_negative() {
+                        start + (stop - start) * fraction
                     } else {
-                        start + (stop - start) * index as f64 / (count - 1) as f64
+                        start * (1.0 - fraction) + stop * fraction
                     }
                 })
                 .collect();
@@ -496,6 +503,9 @@ fn call(function: &str, args: Vec<Value>) -> Result<Value, String> {
         "clip" => {
             let min = number(argument(&args, 1, "minimum")?, "minimum")?;
             let max = number(argument(&args, 2, "maximum")?, "maximum")?;
+            if min.is_nan() || max.is_nan() || min > max {
+                return Err("clip bounds must be ordered and must not be NaN".into());
+            }
             unary(&args, function, |value| value.clamp(min, max))
         }
         "arctan2" => binary(&args, f64::atan2),

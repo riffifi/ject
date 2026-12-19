@@ -1,5 +1,6 @@
 import "../src/lib" as numbers
 import "json" as json
+import "string" as strings
 
 assert(numbers.PI > 3.14 and numbers.PI < 3.15, "jnum.PI is exported")
 assert(numbers.E > 2.71 and numbers.E < 2.72, "jnum.E is exported")
@@ -66,3 +67,23 @@ catch err
     protected = true
 end
 assert(protected, "ordinary dictionaries must not forge native resource handles")
+
+let wide = numbers.to_array(numbers.linspace(-1e308, 1e308, 3))
+assert(wide == [-1e308, 0.0, 1e308], "finite linspace endpoints must not overflow")
+let near_max = numbers.to_array(numbers.linspace(1e308, 1.7e308, 5))
+assert(near_max[0] == 1e308 and near_max[4] == 1.7e308, "linspace preserves its endpoints")
+assert(near_max[3] < 1.7e308, "interior linspace samples must remain finite")
+assert(numbers.to_array(numbers.linspace(4, 8, 1)) == [4.0], "single sample returns start")
+assert(numbers.to_array(numbers.linspace(4, 8, 0)) == [], "zero samples produce an empty array")
+
+for bounds in [[2, 1], [numbers.NAN, 1], [0, numbers.NAN]]
+    let clip_rejected = false
+    try
+        numbers.clip(numbers.zeros(0), bounds[0], bounds[1])
+    catch err
+        assert(strings.contains_str(err, "clip bounds") or strings.contains_str(err, "must be a number"), err)
+        clip_rejected = true
+    end
+    assert(clip_rejected, "invalid clip bounds must be rejected even for empty arrays")
+end
+assert(numbers.to_array(numbers.clip(numbers.array([-2, 0, 2]), -1, 1)) == [-1.0, 0.0, 1.0], "ordered bounds clamp array elements")
