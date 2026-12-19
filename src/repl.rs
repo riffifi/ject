@@ -664,6 +664,11 @@ impl Hinter for ReplHelper {
 impl Highlighter for ReplHelper {
     fn highlight<'h>(&self, line: &'h str, _pos: usize) -> Cow<'h, str> {
         if self.color && line.len() <= 4096 {
+            if self.pending.is_empty() {
+                if let Some(command) = color_command(line) {
+                    return Cow::Owned(command);
+                }
+            }
             return Cow::Owned(color_source(line));
         }
         Cow::Borrowed(line)
@@ -681,6 +686,21 @@ impl Highlighter for ReplHelper {
         }
     }
 }
+fn color_command(line: &str) -> Option<String> {
+    let command = line.trim_start();
+    if !command.starts_with(':') {
+        return None;
+    }
+    let start = line.len() - command.len();
+    let end = start + command.find(char::is_whitespace).unwrap_or(command.len());
+    Some(format!(
+        "{}\x1b[36m{}\x1b[0m{}",
+        &line[..start],
+        &line[start..end],
+        &line[end..]
+    ))
+}
+
 fn color_source(line: &str) -> String {
     use crate::lexer::Token::*;
 
@@ -2036,6 +2056,16 @@ mod tests {
             history.add(injected).unwrap();
             assert!(recall_cell(&history, "1").is_err());
         }
+    }
+
+    #[test]
+    fn colors_command_names_without_treating_paths_as_source() {
+        let input = "  :load \"東京 #1.ject\"";
+        assert_eq!(
+            color_command(input).as_deref(),
+            Some("  \x1b[36m:load\x1b[0m \"東京 #1.ject\"")
+        );
+        assert!(color_command("let path = \":load\"").is_none());
     }
 
     #[test]
