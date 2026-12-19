@@ -1,6 +1,7 @@
 use colored::Colorize;
 use std::fmt::Write;
 use std::io::{self, IsTerminal, Write as IoWrite};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DiagnosticLevel {
@@ -234,15 +235,23 @@ impl DiagnosticRenderer {
                     self.blue(&span.line.to_string()),
                     self.blue("|")
                 );
-                let padding: String = text
-                    .chars()
-                    .take(span.column - 1)
-                    .map(|c| if c == '\t' { '\t' } else { ' ' })
-                    .collect();
-                let available = text.chars().count().saturating_sub(span.column - 1);
+                let start = text
+                    .char_indices()
+                    .nth(span.column - 1)
+                    .map_or(text.len(), |(offset, _)| offset);
+                let (prefix, rest) = text.split_at(start);
+                let padding = prefix
+                    .split('\t')
+                    .map(|part| " ".repeat(part.width()))
+                    .collect::<Vec<_>>()
+                    .join("\t");
+                let end = rest
+                    .char_indices()
+                    .nth(span.length)
+                    .map_or(rest.len(), |(offset, _)| offset);
                 let marker = diagnostic
                     .level
-                    .paint(&"^".repeat(span.length.min(available).max(1)), self.color);
+                    .paint(&"^".repeat(rest[..end].width().max(1)), self.color);
                 let label = diagnostic
                     .labels
                     .iter()
@@ -560,6 +569,15 @@ mod tests {
         assert!(out.contains("= note:"));
         assert!(out.contains("= help:"));
     }
+    #[test]
+    fn aligns_diagnostic_markers_with_unicode_display_width() {
+        let diagnostic = Diagnostic::error("unknown name".into()).with_span(1, 4, 2);
+        let rendered =
+            DiagnosticRenderer::plain().render_to_string(&diagnostic, None, Some("界e\u{301}名x"));
+        assert!(rendered.contains("--> <input>:1:4"), "{rendered}");
+        assert!(rendered.contains(" |    ^^^"), "{rendered}");
+    }
+
     #[test]
     fn runtime_codes_are_specific() {
         assert_eq!(

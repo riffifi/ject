@@ -8,6 +8,7 @@
   identify the loaded file or journal cell when evaluating saved source.
 - Bindings that replace a built-in name retain their mutability across REPL cells.
 - The checker displays typo suggestions below the highlighted source in its help section.
+- Diagnostic carets stay aligned after wide characters and combining marks.
 
 ## 1.0.3
 
