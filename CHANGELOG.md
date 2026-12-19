@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.4
+
 - Use `:explain CODE` in the REPL or `ject --explain CODE` in your shell for
   examples and fixes for common diagnostics.
 - The REPL displays checker warnings without blocking evaluation. Diagnostics
