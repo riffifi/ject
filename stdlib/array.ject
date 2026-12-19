@@ -289,10 +289,17 @@ export fn range_arr(st, en, incr)
         assert(value == value and value != inf and value != -inf, "range_arr requires finite bounds and step")
     end
     assert(incr != 0, "range_arr step must not be zero")
+    let integer_range = type_of(st) == "integer" and type_of(en) == "integer" and type_of(incr) == "integer"
+    const max_integer = 9223372036854775807
+    const min_integer = -max_integer - 1
     let result = []
     let i = st
     while (incr > 0 and i < en) or (incr < 0 and i > en) do
         result.push(i)
+        # Overflow on an integer step would put the next value beyond the endpoint.
+        if integer_range and ((incr > 0 and i > max_integer - incr) or (incr < 0 and i < min_integer - incr))
+            break
+        end
         let next = i + incr
         assert(next != i, "range_arr step is too small to advance")
         i = next

@@ -182,6 +182,10 @@ assert(arrays.rotate_right([], -1) == [])
 assert(items == [1, 2, 3])
 assert(arrays.range_arr(3, 0, -1) == [3, 2, 1])
 assert(arrays.range_arr(0, 1, 0.25) == [0, 0.25, 0.5, 0.75])
+let max_int = 9223372036854775807
+let min_int = -max_int - 1
+assert(arrays.range_arr(max_int - 1, max_int, 2) == [max_int - 1])
+assert(arrays.range_arr(min_int + 1, min_int, -2) == [min_int + 1])
 let rejected = 0
 for args in [[3, 0, 0], [1e20, 2e20, 1], [0, inf, 1]]
     try
