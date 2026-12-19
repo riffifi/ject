@@ -683,6 +683,20 @@ impl Highlighter for ReplHelper {
 }
 fn color_source(line: &str) -> String {
     use crate::lexer::Token::*;
+
+    fn write_gap(output: &mut std::string::String, gap: &str) {
+        // The lexer skips complete comments and the whitespace around them.
+        if let Some(start) = gap.find('#') {
+            output.push_str(&gap[..start]);
+            output.push_str("\x1b[2m");
+            output.push_str(gap[start..].trim_end());
+            output.push_str("\x1b[0m");
+            output.push_str(&gap[gap.trim_end().len()..]);
+        } else {
+            output.push_str(gap);
+        }
+    }
+
     let offsets: Vec<_> = line
         .char_indices()
         .map(|(byte, _)| byte)
@@ -711,7 +725,7 @@ fn color_source(line: &str) -> String {
             UnterminatedComment => "\x1b[2m",
             _ => "",
         };
-        output.push_str(&line[previous..start]);
+        write_gap(&mut output, &line[previous..start]);
         output.push_str(color);
         output.push_str(&line[start..end]);
         if !color.is_empty() {
@@ -719,7 +733,7 @@ fn color_source(line: &str) -> String {
         }
         previous = end;
     }
-    output.push_str(&line[previous..]);
+    write_gap(&mut output, &line[previous..]);
     output
 }
 
@@ -2029,7 +2043,7 @@ mod tests {
         let code = "let café = \"🫖\" # trailing 41";
         assert_eq!(
             color_source(code),
-            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m # trailing 41"
+            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m \x1b[2m# trailing 41\x1b[0m"
         );
     }
 
@@ -2038,6 +2052,7 @@ mod tests {
         for source in [
             r#"import {PI, sin} from "math""#,
             "#* unfinished",
+            "#* complete 🫖 *# 42 # trailing",
             "fn naïve(🫖)\nend",
             r#"let a = "escaped \" quote\n""#,
             "point.x + [1, 2][0]",
