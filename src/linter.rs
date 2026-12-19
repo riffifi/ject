@@ -76,7 +76,7 @@ impl Linter {
             // declarations are redeclarations here.
             if !declared_here.insert(name.clone()) {
                 self.warnings.push(LintWarning {
-                    message: format!("warning: function `{name}` is already defined"),
+                    message: format!("function `{name}` is already defined"),
                     position: self.find_identifier_position(name),
                 });
             }
@@ -139,7 +139,7 @@ impl Linter {
 
     fn add_builtin_functions(&mut self) {
         for name in crate::stdlib::corlib_function_names() {
-            self.declare_external_constant(name.clone());
+            self.register_builtin_binding(name.clone());
             self.functions.insert(name);
         }
 
@@ -151,12 +151,20 @@ impl Linter {
                 })
                 .collect::<Vec<_>>();
             for name in injected {
-                self.declare_external_constant(name.clone());
+                self.register_builtin_binding(name.clone());
                 self.functions.insert(name);
             }
         }
 
         for name in crate::stdlib::corlib_constant_names() {
+            self.register_builtin_binding(name);
+        }
+    }
+
+    fn register_builtin_binding(&mut self, name: String) {
+        // A REPL cell can replace a built-in with a user binding. Subsequent
+        // cells must keep that binding's mutability and signature.
+        if self.binding_is_mutable(&name).is_none() {
             self.declare_external_constant(name);
         }
     }
@@ -308,10 +316,7 @@ impl Linter {
             self.scopes.push(HashMap::new());
         }
 
-        // Refresh the implicit built-ins without reporting their repeated
-        // registration as redeclarations in the user's cell.
         self.add_builtin_functions();
-        self.warnings.clear();
 
         self.in_function = false;
         self.in_loop = false;
@@ -438,10 +443,7 @@ impl Linter {
             });
         if already_declared && !replaces_external_function {
             self.warnings.push(LintWarning {
-                message: format!(
-                    "warning: variable `{}` is already declared in this scope",
-                    name
-                ),
+                message: format!("variable `{}` is already declared in this scope", name),
                 position: declaration.clone(),
             });
         }

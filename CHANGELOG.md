@@ -6,6 +6,7 @@
   examples and fixes for common diagnostics.
 - The REPL displays checker warnings without blocking evaluation. Diagnostics
   identify the loaded file or journal cell when evaluating saved source.
+- Bindings that replace a built-in name retain their mutability across REPL cells.
 
 ## 1.0.3
 

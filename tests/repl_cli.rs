@@ -518,3 +518,20 @@ fn explain_describes_codes_without_changing_live_bindings() {
     assert!(err.contains("No REPL explanation available"), "{err}");
     assert!(output_lines(&out).any(|line| line == "42"), "{out}");
 }
+
+#[test]
+fn assignments_keep_live_mutability_when_a_cell_shadows_builtins() {
+    let (out, err) = repl(concat!(
+        "let inf = 1\n",
+        "inf = 42\n",
+        "inf\n",
+        "let len = 2\n",
+        "len = 43\n",
+        "len\n",
+        "exit\n",
+    ));
+    assert!(!err.contains("error["), "{err}");
+    assert!(err.contains("warning[W2001]: variable `len`"), "{err}");
+    assert!(output_lines(&out).any(|line| line == "42"), "{out}");
+    assert!(output_lines(&out).any(|line| line == "43"), "{out}");
+}
