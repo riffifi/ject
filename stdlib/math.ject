@@ -271,6 +271,12 @@ end
 
 # Linear interpolation
 export fn lerp(a, b, t)
+    # Opposite-sign finite endpoints may overflow when subtracted.
+    if t >= 0 and t <= 1 and a > -inf and a < inf and b > -inf and b < inf
+        if (a < 0 and b > 0) or (a > 0 and b < 0)
+            return a * (1 - t) + b * t
+        end
+    end
     return a + (b - a) * t
 end
 
@@ -279,7 +285,12 @@ export fn inverse_lerp(a, b, t)
     if a == b then
         return 0
     end
-    return (t - a) / (b - a)
+    let span = b - a
+    if (span == inf or span == -inf) and a > -inf and a < inf and b > -inf and b < inf
+        # Scale first so both differences fit the floating-point range.
+        return (t / 2 - a / 2) / (b / 2 - a / 2)
+    end
+    return (t - a) / span
 end
 
 # Remap value from one range to another

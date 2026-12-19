@@ -1754,6 +1754,24 @@ end
     }
 
     #[test]
+    fn lerp_preserves_finite_values_between_opposite_endpoints() {
+        let result = run(r#"
+import "math" as math
+assert(math.lerp(-1e308, 1e308, 0.5) == 0.0)
+assert(math.lerp(1e308, -1e308, 0.5) == 0.0)
+assert(math.lerp(-1e308, 1e308, 0) == -1e308)
+assert(math.lerp(-1e308, 1e308, 1) == 1e308)
+assert(math.lerp(2, 4, 2) == 6)
+assert(math.lerp(-4, 8, 0.25) == -1.0)
+assert(math.inverse_lerp(-1e308, 1e308, -5e307) == 0.25)
+assert(math.inverse_lerp(1e308, -1e308, 0) == 0.5)
+assert(math.inverse_lerp(-1e308, 1e308, 1e308) == 1.0)
+assert(math.remap(0, -1e308, 1e308, 0, 10) == 5.0)
+"#);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn test_introspect_emits_json() {
         let j = crate::stdlib::introspect_native_kernel_json();
         assert!(j.contains("native_modules"));
