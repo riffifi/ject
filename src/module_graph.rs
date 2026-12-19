@@ -297,15 +297,22 @@ fn display_identity(identity: &ModuleIdentity) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
     fn fixture() -> PathBuf {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("ject-module-graph-{nonce}"));
-        fs::create_dir_all(&root).unwrap();
+        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ject-module-graph-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
         root
     }
 
