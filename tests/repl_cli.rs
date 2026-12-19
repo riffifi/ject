@@ -47,6 +47,21 @@ fn repl_in(source: &str, cwd: &std::path::Path) -> (String, String) {
 }
 
 #[test]
+fn repl_recovers_from_command_and_binding_typos() {
+    let (out, err) = repl(concat!(
+        "let total = 42\n",
+        ":restor nowhere\n",
+        ":help :exlpain\n",
+        ":inspect toatl\n",
+        "total\n",
+    ));
+    assert!(err.contains("Try :restore or :help restore."), "{err}");
+    assert!(err.contains("Try :help explain."), "{err}");
+    assert!(err.contains("Try :inspect total."), "{err}");
+    assert!(output_lines(&out).any(|line| line == "42"), "{out}");
+}
+
+#[test]
 fn targeted_help_explains_commands_without_dispatching_them() {
     let (out, err) = repl(concat!(
         "let keep = 42\n",
