@@ -285,7 +285,12 @@ export fn inverse_lerp(a, b, t)
     if a == b then
         return 0
     end
-    return (t - a) / (b - a)
+    let span = b - a
+    if (span == inf or span == -inf) and a > -inf and a < inf and b > -inf and b < inf
+        # Scale first so both differences fit the floating-point range.
+        return (t / 2 - a / 2) / (b / 2 - a / 2)
+    end
+    return (t - a) / span
 end
 
 # Remap value from one range to another

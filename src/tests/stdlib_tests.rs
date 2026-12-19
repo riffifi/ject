@@ -1763,6 +1763,10 @@ assert(math.lerp(-1e308, 1e308, 0) == -1e308)
 assert(math.lerp(-1e308, 1e308, 1) == 1e308)
 assert(math.lerp(2, 4, 2) == 6)
 assert(math.lerp(-4, 8, 0.25) == -1.0)
+assert(math.inverse_lerp(-1e308, 1e308, -5e307) == 0.25)
+assert(math.inverse_lerp(1e308, -1e308, 0) == 0.5)
+assert(math.inverse_lerp(-1e308, 1e308, 1e308) == 1.0)
+assert(math.remap(0, -1e308, 1e308, 0, 10) == 5.0)
 "#);
         assert!(result.is_ok(), "{result:?}");
     }
