@@ -2063,6 +2063,32 @@ fn render_preview(value: &Value, multiline: bool) -> String {
         format!("{value:?}")
     }
 
+    fn short_name(name: &str) -> String {
+        match name.char_indices().nth(64) {
+            Some((end, _)) => format!("{}…", &name[..end]),
+            None => name.to_owned(),
+        }
+    }
+
+    fn parameter_preview(parameter: &ject::ast::Parameter) -> String {
+        use ject::ast::Expr;
+
+        let name = short_name(&parameter.name);
+        let Some(mut default) = parameter.default_value.as_ref() else {
+            return name;
+        };
+        while let Expr::Located { expression, .. } = default {
+            default = expression;
+        }
+        let default = match default {
+            Expr::String(value) => quote(value),
+            Expr::Identifier(name) => short_name(name),
+            Expr::Integer(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil => default.to_string(),
+            _ => "…".into(),
+        };
+        format!("{name} = {default}")
+    }
+
     fn items<'a, T>(
         count: usize,
         values: impl Iterator<Item = T>,
@@ -2149,6 +2175,39 @@ fn render_preview(value: &Value, multiline: bool) -> String {
                         s.to_owned()
                     })
                 )
+            }
+            Value::Function { params, .. } | Value::ModuleFunction { params, .. } if multiline => {
+                let body = items(
+                    params.len(),
+                    params.iter(),
+                    budget,
+                    multiline,
+                    |parameter, b| {
+                        *b -= 1;
+                        parameter_preview(parameter)
+                    },
+                );
+                format!("fn({body})")
+            }
+            Value::Lambda { params, .. } if multiline => {
+                let body = items(params.len(), params.iter(), budget, multiline, |name, b| {
+                    *b -= 1;
+                    short_name(name)
+                });
+                format!("lambda({body})")
+            }
+            Value::StructDefinition { name, fields } if multiline => {
+                let body = items(
+                    fields.len(),
+                    fields.iter(),
+                    budget,
+                    multiline,
+                    |field, b| {
+                        *b -= 1;
+                        short_name(field)
+                    },
+                );
+                format!("struct {} {{{body}}}", short_name(name))
             }
             Value::Native(_) => format!("<{}>", value.type_name()),
             Value::Error(s) => format!("error {}", quote(s)),

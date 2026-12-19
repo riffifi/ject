@@ -31,7 +31,8 @@ until it returns.
   value's type and, for containers, its size. Set `NO_COLOR=1` to disable REPL colors.
 - When an interactive cell ends in a declaration, the REPL displays its name,
   runtime type, and a bounded preview of its value. For example, `let n = 42`
-  displays `n: integer = 42`.
+  displays `n: integer = 42`. Function previews show parameters and simple
+  defaults. An ellipsis stands in for a longer default expression.
 - **`:help COMMAND`** gives syntax and an example, such as `:help restore`.
   Use `:help keys` for shortcuts. Typing help never runs the target command.
 - **`:imports [PREFIX]`** lists copyable import statements for standard modules

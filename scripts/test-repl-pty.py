@@ -276,6 +276,12 @@ def main(executable):
             repl.prompt()
             repl.send("double(21)\r")
             repl.result(42)
+            repl.send("fn defaults(x = 2, y = [1, 2, 3]) return x end\r")
+            repl.expect(rb"\r\ndefaults: function = ")
+            signature = repl.expect(rb"\r\n")
+            signature = re.sub(rb"\x1b\[[0-9;]*m", b"", signature)
+            assert signature == "fn(x = 2, y = …)".encode(), signature
+            repl.fresh_prompt()
             repl.send("fn aborted()\r")
             repl.expect(rb"\.\. ")
             repl.send("\x03")
