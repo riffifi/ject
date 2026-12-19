@@ -890,6 +890,35 @@ error[E2001]: undefined variable `naem`
 For a longer explanation of a supported diagnostic, run
 `ject --explain E2001` from your shell or `:explain E2001` in the REPL.
 
+### Work through an error and a warning
+
+At the REPL prompt, enter:
+
+```ject
+let name = "Ada"
+print naem
+```
+
+The checker underlines `naem` and suggests `name`. The second input produces
+no program output because checking failed before evaluation. The earlier binding
+is still live. Enter `print name` to display `Ada`.
+
+Now enter this function:
+
+```ject
+fn answer()
+    let spare = 0
+    return 42
+end
+```
+
+The checker warns that `spare` is unused and underlines its declaration. The
+function is available immediately. Enter `answer()` to get `42`. Remove
+`spare` if it serves no purpose, or name it `_spare` if you intend to keep it
+unused. Use `:explain W2001` for more on this class of warning.
+
+### Diagnostic code ranges
+
 Codes identify the subsystem:
 
 | Range | Area |
