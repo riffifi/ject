@@ -1650,6 +1650,30 @@ assert(util.to_int("4") == 4, "utility conversion facade")
     }
 
     #[test]
+    fn string_character_codes_round_trip_unicode() {
+        let result = run(r#"
+import "string" as text
+import "array" as arrays
+let codes = [67, 97, 102, 233, 128512, 0]
+assert(text.to_char_codes("Café😀\u0000") == codes)
+assert(text.from_char_codes(codes) == "Café😀\u0000")
+assert(text.to_char_codes("") == [])
+assert(text.from_char_codes([]) == "")
+assert(text.from_char_codes(arrays.to_uarray([65, 66])) == "AB")
+for invalid in [-1, 55296, 1114112, 1.5, "65"]
+    let rejected = false
+    try
+        text.from_char_codes([65, invalid])
+    catch err
+        rejected = text.contains_str(err, "index 1")
+    end
+    assert(rejected, "invalid scalar must fail at its array index")
+end
+"#);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn test_string_module_loads_from_stdlib_ject() {
         let result = run(r#"
 import "string" as s

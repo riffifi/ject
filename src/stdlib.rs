@@ -1079,6 +1079,10 @@ pub fn inject_module_file_builtins(module_stem: &str) -> HashMap<String, Value> 
             }
             h
         }
+        "string" => ["to_char_codes", "from_char_codes"]
+            .into_iter()
+            .map(|name| (name.to_owned(), Value::BuiltinFunction(name.to_owned())))
+            .collect(),
         "math" => get_math_module(),
         "util" => [
             "type_of",
@@ -2832,6 +2836,40 @@ pub fn call_builtin_function(name: &str, args: Vec<Value>) -> Result<Value, Runt
                 Value::String(s) => Ok(Value::Bool(s.parse::<f64>().is_ok())),
                 Value::Integer(_) | Value::Float(_) => Ok(Value::Bool(true)),
                 _ => Ok(Value::Bool(false)),
+            }
+        }
+        "to_char_codes" => match args.as_slice() {
+            [Value::String(text)] => Ok(Value::array(
+                text.chars()
+                    .map(|ch| Value::Integer(i64::from(u32::from(ch))))
+                    .collect(),
+            )),
+            _ => Err(RuntimeError {
+                message: "to_char_codes() requires exactly one string".into(),
+            }),
+        },
+        "from_char_codes" => {
+            let decode = |codes: &[Value]| {
+                let mut text = String::new();
+                for (index, value) in codes.iter().enumerate() {
+                    let character = match value {
+                        Value::Integer(code) => u32::try_from(*code).ok().and_then(char::from_u32),
+                        _ => None,
+                    }.ok_or_else(|| RuntimeError {
+                        message: format!(
+                            "from_char_codes() entry at index {index} must be a Unicode scalar integer"
+                        ),
+                    })?;
+                    text.push(character);
+                }
+                Ok(Value::String(text))
+            };
+            match args.as_slice() {
+                [Value::Array(codes)] => decode(&codes.borrow()),
+                [Value::UniqueArray(codes)] => decode(codes),
+                _ => Err(RuntimeError {
+                    message: "from_char_codes() requires exactly one array".into(),
+                }),
             }
         }
         "unicode_alphabetic" | "unicode_alphanumeric" => match args.as_slice() {
