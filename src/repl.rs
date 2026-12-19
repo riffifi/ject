@@ -1990,8 +1990,33 @@ fn evaluate(
             let _ = candidate.lint_repl(&statements[..completed]);
         }
     }
+    use ject::ast::Stmt;
+    let binding_preview = if outcome == EvalOutcome::Complete
+        && filename.is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+    {
+        match statements.last() {
+            Some(
+                Stmt::Let { name, .. }
+                | Stmt::Const { name, .. }
+                | Stmt::Function { name, .. }
+                | Stmt::Struct { name, .. },
+            ) => Some(name.as_str()),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let mut live = HashSet::new();
-    interpreter.visit_repl_bindings(|name, _| {
+    interpreter.visit_repl_bindings(|name, value| {
+        if binding_preview == Some(name) {
+            println!(
+                "{name}: {} = {}",
+                value.type_name(),
+                terminal_preview(value)
+            );
+        }
         live.insert(name.to_owned());
     });
     candidate.retain_repl_bindings(&live);
