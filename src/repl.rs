@@ -25,26 +25,78 @@ use std::sync::{
 mod journal;
 use journal::{Journal, SavedSession, MAX_CELL_BYTES};
 
-const COMMANDS: &[&str] = &[
-    ":bindings",
-    ":check",
-    ":edit",
-    ":explain",
-    ":help",
-    ":history",
-    ":imports",
-    ":inspect",
-    ":load",
-    ":members",
-    ":quit",
-    ":record",
-    ":reset",
-    ":restore",
-    ":save",
-    ":show",
-    ":stop",
-    ":type",
+struct CommandHelp {
+    name: &'static str,
+    arguments: &'static str,
+    summary: &'static str,
+    detail: &'static str,
+}
+
+const fn help(
+    name: &'static str,
+    arguments: &'static str,
+    summary: &'static str,
+    detail: &'static str,
+) -> CommandHelp {
+    CommandHelp {
+        name,
+        arguments,
+        summary,
+        detail,
+    }
+}
+
+const COMMANDS: &[CommandHelp] = &[
+    help(":bindings", "[PREFIX]", "List names and runtime types", "Example: :bindings count"),
+    help(":check", "PATH", "Check source against live bindings without running it",
+        "Example: :check \"my draft.ject\"
+Checks syntax and names, not runtime errors. It does not initialize imports or add bindings."),
+    help(":edit", "NUMBER", "Open a history cell for editing without running it",
+        "Example: :edit 1
+Requires an interactive terminal. Enter submits the edited cell; Ctrl+C discards it."),
+    help(":explain", "CODE", "Explain a diagnostic code and show how to fix it",
+        "Example: :explain E3101
+Use a code printed in a diagnostic heading. From the shell, run ject --explain CODE."),
+    help(":help", "[COMMAND]", "List commands or show targeted help",
+        "Example: :help load
+Type :help keys for keyboard shortcuts. Tab completes help topics."),
+    help(":history", "[TEXT]", "Find earlier submissions, newest first",
+        "Example: :history return
+Searches the last submissions by case-sensitive substring, including within multiline cells."),
+    help(":imports", "[PREFIX]", "Find standard and project imports without loading code",
+        "Example: :imports ma
+Lists copyable import statements. Relative source files are not listed."),
+    help(":inspect", "PATH", "Preview a value without evaluating code", "Example: :inspect rows[0].name
+Only literal selectors are supported; no function calls or computed indices."),
+    help(":load", "PATH", "Evaluate trusted source as one cell in the live session",
+        "Example: :load \"my draft.ject\"
+This runs code. Existing bindings remain available, and earlier effects aren't undone if execution fails. Use :check first to validate syntax and names."),
+    help(":members", "PATH", "List fields, keys, or array entries with runtime types", "Example: :members rows[0]"),
+    help(":quit", "", "Exit the REPL", "You can also type exit or press Ctrl+D at an empty prompt."),
+    help(":record", "PATH", "Save each successful cell to a new journal",
+        "Example: :record scratch.jrep
+Start in a fresh session. The file is not overwritten. Use :stop to finish; the journal contains plain source and may contain secrets you typed."),
+    help(":reset", "", "Start a fresh session", "Clears live bindings, not history. Any active journal stops recording."),
+    help(":restore", "PATH", "Replay a journal in a fresh session",
+        "Example: :restore scratch.jrep
+Only restore trusted journals. This runs the recorded code again and may repeat side effects such as writing files."),
+    help(":save", "NUMBERS PATH", "Write selected history cells to a new source file",
+        "Example: :save 3,2,1 \"my draft.ject\"
+Numbers are newest-first as in :history. Files are never overwritten, and exporting does not run code."),
+    help(":show", "NUMBER", "Read a history cell with line numbers, without running it",
+        "Example: :show 1
+Numbers are relative to the most recent submission."),
+    help(":stop", "", "Finish recording", "The current bindings stay available."),
+    help(":type", "PATH", "Show the runtime type of a binding or member", "Example: :type rows[0].name"),
 ];
+
+const KEY_HELP: &str = "Tab: complete names, paths and commands
+Right Arrow: accept a unique hint at the end of the line
+Up/Down: browse history; Ctrl+R: search history
+Ctrl+C: cancel input or interrupt a running Ject loop
+Ctrl+D: exit at an empty prompt
+With --cell: Ctrl+O / Alt+Enter add a line; Tab / Shift+Tab indent and outdent.";
+
 const KEYWORDS: &[&str] = &[
     "as", "break", "catch", "const", "continue", "do", "else", "elif", "end", "false", "fn", "for",
     "from", "if", "import", "in", "let", "match", "new", "nil", "print", "return", "struct",
@@ -109,6 +161,30 @@ impl ReplHelper {
         let prefix = &before[start..];
         let head = before.trim_start();
         if self.pending.is_empty() && head.starts_with(':') {
+            if let Some(raw) = head
+                .strip_prefix(":help")
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+            {
+                let topic = raw.trim_start();
+                let with_colon = topic.starts_with(':');
+                let topics = COMMANDS
+                    .iter()
+                    .map(|command| {
+                        if with_colon {
+                            command.name
+                        } else {
+                            &command.name[1..]
+                        }
+                    })
+                    .chain(std::iter::once(if with_colon { ":keys" } else { "keys" }));
+                return (
+                    before.len() - topic.len(),
+                    topics
+                        .filter(|name| name.starts_with(topic))
+                        .map(str::to_owned)
+                        .collect(),
+                );
+            }
             if let Some(raw) = head.strip_prefix(":imports ") {
                 let prefix = raw.trim_start();
                 return (
@@ -146,8 +222,9 @@ impl ReplHelper {
                     before.len() - head.len(),
                     COMMANDS
                         .iter()
+                        .map(|command| command.name)
                         .filter(|n| n.starts_with(head))
-                        .map(|&n| n.to_owned())
+                        .map(str::to_owned)
                         .collect(),
                 );
             }
@@ -1220,27 +1297,37 @@ fn save_cells(history: &DefaultHistory, selection: &str) -> Result<(usize, PathB
 const INSPECTION_USAGE: &str =
     "Use a binding or member name, for example :inspect math.gcd or :inspect rows[0].name";
 
+fn show_help(topic: &str) {
+    if topic.is_empty() {
+        for command in COMMANDS {
+            let usage = [command.name, command.arguments].join(" ");
+            println!("{:<21} {}", usage.trim_end(), command.summary);
+        }
+        println!("Type :help COMMAND for examples or :help keys for shortcuts.");
+        return;
+    }
+    let topic = topic.strip_prefix(':').unwrap_or(topic);
+    if topic == "keys" {
+        println!("{KEY_HELP}");
+    } else if let Some(command) = COMMANDS.iter().find(|command| &command.name[1..] == topic) {
+        let usage = [command.name, command.arguments].join(" ");
+        println!(
+            "Usage: {}\n{}\n{}",
+            usage.trim_end(),
+            command.summary,
+            command.detail
+        );
+    } else {
+        eprintln!("Unknown help topic. Type :help to list commands.");
+    }
+}
+
 fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &Interpreter) {
     let (action, path) = line
         .split_once(char::is_whitespace)
         .map_or((line, ""), |(verb, rest)| (verb, rest.trim()));
     match action {
-        ":help" => println!(
-            ":bindings [PREFIX]   List names and runtime types
-:type PATH           Show the runtime type of a binding or member
-:inspect PATH        Preview a value without evaluating code
-:members PATH        List fields, keys, or array entries with runtime types
-:imports [PREFIX]    Find standard and project imports without loading code
-:history [TEXT]      Find earlier submissions, newest first
-:show NUMBER         Read a history cell with line numbers, without running it
-:edit NUMBER         Open a history entry for editing without running it
-:explain CODE        Explain a diagnostic code and show how to fix it
-:save NUMBERS PATH   Write selected history cells to a new source file
-:check PATH          Check source against live bindings without running it
-:load PATH           Evaluate trusted source as one cell in the live session
-:record PATH         Save each successful cell to a new journal\n:restore PATH        Replay a journal in a fresh session (runs its code)\n:stop                Finish recording\n:reset               Start a fresh session
-:quit                Exit the REPL"
-        ),
+        ":help" => show_help(path),
         ":explain" => explain_diagnostic(path),
         ":bindings" => {
             let mut list = bindings

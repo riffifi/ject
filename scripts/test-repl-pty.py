@@ -171,6 +171,13 @@ def main(executable):
         )
         (samples / "import readme.txt").write_text("not a Ject source file", encoding="utf-8")
         with Session(executable, root) as repl:
+            repl.send(":help rest\t\r")
+            repl.expect(rb"Usage: :restore PATH")
+            repl.expect(rb"may repeat side effects")
+            repl.fresh_prompt()
+            repl.send(":help :ke\t\r")
+            repl.expect(rb"Ctrl\+D: exit at an empty prompt")
+            repl.fresh_prompt()
             repl.send(":impo\t ans\t\r")
             repl.expect(rb'  import "answer"\r\n')
             repl.prompt()

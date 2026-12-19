@@ -25,6 +25,8 @@ until it returns.
   relative to the directory where you opened the REPL. Tab never loads the
   module. Right Arrow at the end of the line accepts a unique inline
   suggestion for names. Comments and ordinary strings are left alone.
+- **`:help COMMAND`** gives syntax and an example, such as `:help restore`.
+  Use `:help keys` for shortcuts. Typing help never runs the target command.
 - **`:imports [PREFIX]`** lists copyable import statements for standard modules
   and dependency names resolved for this session, without loading those modules.
   For example, `:imports ma` finds `import "math"`. Tab completes the prefix
