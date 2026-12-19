@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Use `:explain CODE` in the REPL or `ject --explain CODE` in your shell for
+  examples and fixes for common diagnostics.
+- The REPL displays checker warnings without blocking evaluation. Diagnostics
+  identify the loaded file or journal cell when evaluating saved source.
+- Bindings that replace a built-in name retain their mutability across REPL cells.
+- The checker displays typo suggestions below the highlighted source in its help section.
+- Diagnostic carets cover the full identifier and stay aligned after wide
+  characters and combining marks.
+
 ## 1.0.3
 
 - Opt in to REPL session recording with `:record` and replay a journal in a

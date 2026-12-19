@@ -76,7 +76,7 @@ impl Linter {
             // declarations are redeclarations here.
             if !declared_here.insert(name.clone()) {
                 self.warnings.push(LintWarning {
-                    message: format!("warning: function `{name}` is already defined"),
+                    message: format!("function `{name}` is already defined"),
                     position: self.find_identifier_position(name),
                 });
             }
@@ -139,7 +139,7 @@ impl Linter {
 
     fn add_builtin_functions(&mut self) {
         for name in crate::stdlib::corlib_function_names() {
-            self.declare_external_constant(name.clone());
+            self.register_builtin_binding(name.clone());
             self.functions.insert(name);
         }
 
@@ -151,12 +151,20 @@ impl Linter {
                 })
                 .collect::<Vec<_>>();
             for name in injected {
-                self.declare_external_constant(name.clone());
+                self.register_builtin_binding(name.clone());
                 self.functions.insert(name);
             }
         }
 
         for name in crate::stdlib::corlib_constant_names() {
+            self.register_builtin_binding(name);
+        }
+    }
+
+    fn register_builtin_binding(&mut self, name: String) {
+        // A REPL cell can replace a built-in with a user binding. Subsequent
+        // cells must keep that binding's mutability and signature.
+        if self.binding_is_mutable(&name).is_none() {
             self.declare_external_constant(name);
         }
     }
@@ -238,47 +246,7 @@ impl Linter {
             }
         }
 
-        // Convert to diagnostics
-        let mut diagnostics = Vec::new();
-        let mut has_errors = false;
-
-        for error in &self.errors {
-            has_errors = true;
-            let mut diagnostic = Diagnostic::error(error.message.clone())
-                .with_code(Self::error_code(&error.message).to_string());
-            if Self::error_code(&error.message) == "E3101" {
-                diagnostic = diagnostic.with_help(
-                    "check the import path, package dependency, and exported name".into(),
-                );
-            } else if error.message.contains("immutable binding") {
-                diagnostic = diagnostic.with_help(
-                    "declare a mutable binding with `let` if this value must be reassigned".into(),
-                );
-            }
-            if let Some(pos) = &error.position {
-                diagnostic = diagnostic.with_location(pos.line, pos.column);
-                // Add source line context
-                if let Some(source_line) = self.get_source_line(pos.line) {
-                    diagnostic = diagnostic.with_source_line(source_line);
-                }
-            }
-            diagnostics.push(diagnostic);
-        }
-
-        for warning in &self.warnings {
-            let mut diagnostic =
-                Diagnostic::warning(warning.message.clone()).with_code("W2001".to_string());
-            if let Some(pos) = &warning.position {
-                diagnostic = diagnostic.with_location(pos.line, pos.column);
-                // Add source line context
-                if let Some(source_line) = self.get_source_line(pos.line) {
-                    diagnostic = diagnostic.with_source_line(source_line);
-                }
-            }
-            diagnostics.push(diagnostic);
-        }
-
-        (diagnostics, has_errors)
+        self.diagnostics()
     }
 
     /// Evaluation may stop midway through a submission. Discard names that
@@ -308,7 +276,6 @@ impl Linter {
             self.scopes.push(HashMap::new());
         }
 
-        // Make sure built-in functions are always available
         self.add_builtin_functions();
 
         self.in_function = false;
@@ -322,25 +289,33 @@ impl Linter {
 
         // Don't check for unused variables in REPL mode - they might be used later
 
-        // Convert to diagnostics
-        let mut diagnostics = Vec::new();
-        let mut has_errors = false;
+        self.diagnostics()
+    }
+
+    fn diagnostics(&self) -> (Vec<Diagnostic>, bool) {
+        let mut diagnostics = Vec::with_capacity(self.errors.len() + self.warnings.len());
 
         for error in &self.errors {
-            has_errors = true;
-            let mut diagnostic = Diagnostic::error(error.message.clone())
-                .with_code(Self::error_code(&error.message).to_string());
-            if Self::error_code(&error.message) == "E3101" {
-                diagnostic = diagnostic.with_help(
-                    "check the import path, package dependency, and exported name".into(),
-                );
+            let (message, help) = error
+                .message
+                .split_once("\n  help: ")
+                .map_or((error.message.as_str(), None), |(message, help)| {
+                    (message, Some(help))
+                });
+            let code = Self::error_code(message);
+            let mut diagnostic = Diagnostic::error(message.to_owned()).with_code(code.into());
+            let help = help.or_else(|| match code {
+                "E3101" => Some("check the import path, package dependency, and exported name"),
+                _ if message.contains("immutable binding") => {
+                    Some("declare a mutable binding with `let` if this value must be reassigned")
+                }
+                _ => None,
+            });
+            if let Some(help) = help {
+                diagnostic = diagnostic.with_help(help.to_owned());
             }
             if let Some(pos) = &error.position {
-                diagnostic = diagnostic.with_location(pos.line, pos.column);
-                // Add source line context
-                if let Some(source_line) = self.get_source_line(pos.line) {
-                    diagnostic = diagnostic.with_source_line(source_line);
-                }
+                diagnostic = self.with_diagnostic_location(diagnostic, pos);
             }
             diagnostics.push(diagnostic);
         }
@@ -348,17 +323,46 @@ impl Linter {
         for warning in &self.warnings {
             let mut diagnostic =
                 Diagnostic::warning(warning.message.clone()).with_code("W2001".to_string());
+            if warning.message.starts_with("unused variable `") {
+                diagnostic = diagnostic.with_help(
+                    "remove the unused binding or prefix its name with `_` to keep it".into(),
+                );
+            }
             if let Some(pos) = &warning.position {
-                diagnostic = diagnostic.with_location(pos.line, pos.column);
-                // Add source line context
-                if let Some(source_line) = self.get_source_line(pos.line) {
-                    diagnostic = diagnostic.with_source_line(source_line);
-                }
+                diagnostic = self.with_diagnostic_location(diagnostic, pos);
             }
             diagnostics.push(diagnostic);
         }
 
-        (diagnostics, has_errors)
+        (diagnostics, !self.errors.is_empty())
+    }
+
+    fn with_diagnostic_location(
+        &self,
+        mut diagnostic: Diagnostic,
+        position: &crate::lexer::SourcePosition,
+    ) -> Diagnostic {
+        let identifier = self
+            .positioned_tokens
+            .iter()
+            .find_map(|(token, at)| match token {
+                crate::lexer::Token::Identifier(name)
+                    if (at.line, at.column) == (position.line, position.column) =>
+                {
+                    Some(name)
+                }
+                _ => None,
+            });
+        diagnostic = match identifier {
+            Some(name) => {
+                diagnostic.with_span(position.line, position.column, name.chars().count())
+            }
+            None => diagnostic.with_location(position.line, position.column),
+        };
+        if let Some(source_line) = self.get_source_line(position.line) {
+            diagnostic = diagnostic.with_source_line(source_line);
+        }
+        diagnostic
     }
 
     fn push_scope(&mut self) {
@@ -431,10 +435,7 @@ impl Linter {
             });
         if already_declared && !replaces_external_function {
             self.warnings.push(LintWarning {
-                message: format!(
-                    "warning: variable `{}` is already declared in this scope",
-                    name
-                ),
+                message: format!("variable `{}` is already declared in this scope", name),
                 position: declaration.clone(),
             });
         }

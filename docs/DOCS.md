@@ -869,11 +869,14 @@ Ject errors follow one stable shape:
 ```text
 error[E2001]: undefined variable `naem`
  --> src/main.ject:3:7
-  |
-3 | print naem
-  |       ^^^^ not found in this scope
+   |
+ 3 | print naem
+   |       ^^^^
   = help: did you mean `name`?
 ```
+
+For a longer explanation of a supported diagnostic, run
+`ject --explain E2001` from your shell or `:explain E2001` in the REPL.
 
 Codes identify the subsystem:
 

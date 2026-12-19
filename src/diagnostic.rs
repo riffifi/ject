@@ -1,6 +1,7 @@
 use colored::Colorize;
 use std::fmt::Write;
 use std::io::{self, IsTerminal, Write as IoWrite};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DiagnosticLevel {
@@ -234,15 +235,23 @@ impl DiagnosticRenderer {
                     self.blue(&span.line.to_string()),
                     self.blue("|")
                 );
-                let padding: String = text
-                    .chars()
-                    .take(span.column - 1)
-                    .map(|c| if c == '\t' { '\t' } else { ' ' })
-                    .collect();
-                let available = text.chars().count().saturating_sub(span.column - 1);
+                let start = text
+                    .char_indices()
+                    .nth(span.column - 1)
+                    .map_or(text.len(), |(offset, _)| offset);
+                let (prefix, rest) = text.split_at(start);
+                let padding = prefix
+                    .split('\t')
+                    .map(|part| " ".repeat(part.width()))
+                    .collect::<Vec<_>>()
+                    .join("\t");
+                let end = rest
+                    .char_indices()
+                    .nth(span.length)
+                    .map_or(rest.len(), |(offset, _)| offset);
                 let marker = diagnostic
                     .level
-                    .paint(&"^".repeat(span.length.min(available).max(1)), self.color);
+                    .paint(&"^".repeat(rest[..end].width().max(1)), self.color);
                 let label = diagnostic
                     .labels
                     .iter()
@@ -485,6 +494,53 @@ pub fn parse_lint_message(message: &str) -> Diagnostic {
     }
 }
 
+/// Return a longer explanation for a supported diagnostic code.
+pub fn explain(code: &str) -> Option<String> {
+    let code = code.to_ascii_uppercase();
+    let (title, explanation) = match code.as_str() {
+        "E2001" => (
+            "The checker rejected the source",
+            "Read the diagnostic message for the specific reason. For example, if\n\
+             `total` is undefined, declare it with `let total = 0` before using it,\n\
+             or correct its spelling. In the REPL, :bindings lists the live names.",
+        ),
+        "E3003" => (
+            "Invalid collection index",
+            "Array indices start at zero. For `let items = [10, 20]`, `items[1]`\n\
+             returns 20, and `items[2]` is out of bounds. Check the index against\n\
+             the collection's length before indexing.",
+        ),
+        "E3101" => (
+            "The module or export could not be resolved",
+            "Check the relative path from the importing file, or from the starting\n\
+             directory for interactive input. For a named import, check that the\n\
+             module exports that name. For a package, check Ject.toml. In the\n\
+             REPL, :imports lists known modules.",
+        ),
+        "W2001" => (
+            "The checker found a potential issue",
+            "Read the warning message for the specific cause. If a local binding\n\
+             is unused, remove it or prefix its name with an underscore. If a name\n\
+             is already declared, check whether you meant to use the original\n\
+             binding or give the new one a different name.",
+        ),
+        "E1103" => (
+            "A block is missing its closing keyword",
+            "Close a function, conditional, or loop with `end`. If blocks are\n\
+             nested, close the innermost block first. In the REPL, the continuation\n\
+             prompt gives you a chance to finish the block before evaluation.",
+        ),
+        "E3007" => (
+            "Cannot reassign an immutable binding",
+            "A binding declared with `const` cannot be reassigned. For example,\n\
+             replace `const count = 0` with `let count = 0` if you intend to\n\
+             update it later with `count = count + 1`.",
+        ),
+        _ => return None,
+    };
+    Some(format!("{code}: {title}\n\n{explanation}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +569,15 @@ mod tests {
         assert!(out.contains("= note:"));
         assert!(out.contains("= help:"));
     }
+    #[test]
+    fn aligns_diagnostic_markers_with_unicode_display_width() {
+        let diagnostic = Diagnostic::error("unknown name".into()).with_span(1, 4, 2);
+        let rendered =
+            DiagnosticRenderer::plain().render_to_string(&diagnostic, None, Some("界e\u{301}名x"));
+        assert!(rendered.contains("--> <input>:1:4"), "{rendered}");
+        assert!(rendered.contains(" |    ^^^"), "{rendered}");
+    }
+
     #[test]
     fn runtime_codes_are_specific() {
         assert_eq!(

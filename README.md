@@ -320,6 +320,13 @@ Run `ject --help` for the command summary.
 - [Runnable examples](examples/README.md)
 - [Release history](CHANGELOG.md)
 
+## Community
+
+Ask questions, share a project, or tell us what made your first Ject session
+harder than it needed to be in [GitHub Discussions](https://github.com/riffifi/ject/discussions).
+For a reproducible bug, [open an issue](https://github.com/riffifi/ject/issues/new)
+with your Ject version and the smallest example that shows the problem.
+
 ## Project status
 
 Ject is usable but still pre-1.0. Minor releases may include documented breaking

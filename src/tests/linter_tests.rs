@@ -25,7 +25,10 @@ mod tests {
         let errors: Vec<String> = diagnostics
             .iter()
             .filter(|d| d.level == crate::diagnostic::DiagnosticLevel::Error)
-            .map(|d| d.message.clone())
+            .map(|d| match &d.help {
+                Some(help) => format!("{}\n{help}", d.message),
+                None => d.message.clone(),
+            })
             .collect();
 
         let warnings: Vec<String> = diagnostics
