@@ -27,8 +27,8 @@ until it returns.
   several names match, name completion extends only as far as their shared
   prefix. When name completion has no suffix, a matching recent, single-line
   history entry can supply the suggestion. History predictions start after three
-  characters. A unique binding suggestion and Tab's candidate list show the
-  binding's type and, for containers, its size. Set `NO_COLOR=1` to disable REPL colors.
+  characters. A unique binding or member suggestion and Tab's candidate list show the
+  value's type and, for containers, its size. Set `NO_COLOR=1` to disable REPL colors.
 - **`:help COMMAND`** gives syntax and an example, such as `:help restore`.
   Use `:help keys` for shortcuts. Typing help never runs the target command.
 - **`:imports [PREFIX]`** lists copyable import statements for standard modules

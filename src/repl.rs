@@ -110,6 +110,26 @@ struct BindingInfo {
 }
 
 impl BindingInfo {
+    fn new(value: &Value) -> Self {
+        Self {
+            kind: value
+                .type_name()
+                .chars()
+                .filter(|&ch| !unsafe_path_character(ch))
+                .take(48)
+                .collect(),
+            size: match value {
+                Value::Array(items) => Some(items.borrow().len()),
+                Value::Dictionary(items) => Some(items.borrow().len()),
+                Value::UniqueArray(items) => Some(items.len()),
+                Value::Collection(items) => Some(items.len()),
+                Value::ModuleObject(items) => Some(items.len()),
+                Value::StructInstance { fields, .. } => Some(fields.len()),
+                _ => None,
+            },
+        }
+    }
+
     fn description(&self) -> String {
         match self.size {
             Some(size) => format!("({}, {size})", self.kind),
@@ -121,7 +141,7 @@ impl BindingInfo {
 #[derive(Default)]
 struct ReplHelper {
     bindings: BTreeMap<String, BindingInfo>,
-    completion_members: BTreeMap<String, BTreeSet<String>>,
+    completion_members: BTreeMap<String, BTreeMap<String, BindingInfo>>,
     import_names: BTreeSet<String>,
     pending: String,
     cell_mode: bool,
@@ -142,21 +162,7 @@ impl ReplHelper {
         self.completion_members.clear();
         let mut budget = 8192;
         interpreter.visit_repl_bindings(|name, value| {
-            self.bindings.insert(
-                name.into(),
-                BindingInfo {
-                    kind: value.type_name().into(),
-                    size: match value {
-                        Value::Array(items) => Some(items.borrow().len()),
-                        Value::Dictionary(items) => Some(items.borrow().len()),
-                        Value::UniqueArray(items) => Some(items.len()),
-                        Value::Collection(items) => Some(items.len()),
-                        Value::ModuleObject(items) => Some(items.len()),
-                        Value::StructInstance { fields, .. } => Some(fields.len()),
-                        _ => None,
-                    },
-                },
-            );
+            self.bindings.insert(name.into(), BindingInfo::new(value));
             let mut per_binding = budget.min(128);
             let initial = per_binding;
             snapshot_members(
@@ -337,25 +343,41 @@ impl ReplHelper {
     }
 
     fn member_candidates(&self, before: &str, start: usize) -> Option<Vec<String>> {
-        let ident = |c: char| c == '_' || c.is_alphanumeric();
-        let object = before[..start].strip_suffix('.')?;
-        let object_start = object
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| !ident(c) && !matches!(c, '.' | '[' | ']'))
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let path = &object[object_start..];
+        let path = member_path(&before[..start])?;
         let prefix = &before[start..];
         Some(
             self.completion_members
                 .get(path)
                 .into_iter()
-                .flatten()
-                .filter(|s| s.starts_with(prefix))
+                .flat_map(|members| members.keys())
+                .filter(|name| name.starts_with(prefix))
                 .cloned()
                 .collect(),
         )
     }
+
+    fn candidate_binding(&self, head: &str, name: &str) -> Option<&BindingInfo> {
+        if let Some(path) = member_path(head) {
+            return self.completion_members.get(path)?.get(name);
+        }
+        let command = head.trim_start();
+        if command.starts_with(':')
+            && !matches!(head.trim(), ":type" | ":inspect" | ":members" | ":bindings")
+        {
+            return None;
+        }
+        self.bindings.get(name)
+    }
+}
+
+fn member_path(head: &str) -> Option<&str> {
+    let object = head.strip_suffix('.')?;
+    let start = object
+        .char_indices()
+        .rev()
+        .find(|&(_, ch)| !(ch == '_' || ch.is_alphanumeric() || matches!(ch, '.' | '[' | ']')))
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    Some(&object[start..])
 }
 
 fn completion_key(name: &str) -> bool {
@@ -369,7 +391,7 @@ fn snapshot_members(
     value: &Value,
     depth: usize,
     budget: &mut usize,
-    output: &mut BTreeMap<String, BTreeSet<String>>,
+    output: &mut BTreeMap<String, BTreeMap<String, BindingInfo>>,
 ) {
     use std::collections::HashMap;
     if depth == 0 || *budget == 0 {
@@ -390,7 +412,9 @@ fn snapshot_members(
         if !keys.is_empty() {
             output.insert(
                 path.to_owned(),
-                keys.iter().map(|name| (*name).clone()).collect(),
+                keys.iter()
+                    .map(|&name| (name.clone(), BindingInfo::new(&map[name])))
+                    .collect(),
             );
         }
         for key in keys {
@@ -450,16 +474,9 @@ impl Completer for ReplHelper {
             None => self.candidates(before, pos == line.len()),
         };
         let mut pairs = completion_pairs(line, start, pos, candidates);
-        let bare_name = start == 0 || before[..start].ends_with(char::is_whitespace);
-        let binding_command = [":type", ":inspect", ":members", ":bindings"]
-            .iter()
-            .any(|command| before[..start].trim() == *command);
-        if paths.is_none()
-            && bare_name
-            && (!before.trim_start().starts_with(':') || binding_command)
-        {
+        if paths.is_none() {
             for pair in &mut pairs {
-                if let Some(binding) = self.bindings.get(&pair.display) {
+                if let Some(binding) = self.candidate_binding(&before[..start], &pair.display) {
                     pair.display = format!("{}  {}", pair.display, binding.description());
                 }
             }
@@ -763,8 +780,8 @@ impl ReplHelper {
             return None;
         }
         let mut hint = ReplHint::from(shared.to_owned());
-        if candidates.len() == 1 && line[..start].trim().is_empty() {
-            if let Some(binding) = self.bindings.get(&candidates[0]) {
+        if candidates.len() == 1 {
+            if let Some(binding) = self.candidate_binding(&line[..start], &candidates[0]) {
                 hint.display.push_str("  ");
                 hint.display.push_str(&binding.description());
             }
