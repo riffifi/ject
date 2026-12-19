@@ -195,6 +195,18 @@ print "red", "green", "blue", sep=" | ", end="\n"
 The older `sep:` and `end:` spellings remain accepted for compatibility, but new code
 should use `=`.
 
+Use `string.to_char_codes` and `string.from_char_codes` to convert between
+strings and arrays of Unicode scalar integers.
+
+```ject
+import "string" as text
+let codes = text.to_char_codes("Aé😀")
+assert(codes == [65, 233, 128512])
+assert(text.from_char_codes(codes) == "Aé😀")
+```
+
+Decoding reports the array index of an invalid entry.
+
 ## 6. Operators
 
 Arithmetic:

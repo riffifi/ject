@@ -318,19 +318,11 @@ export fn extract_numbers(str)
 end
 
 export fn to_char_codes(str)
-    let codes = []
-    for i in 0..len(str) do
-        codes = push(codes, to_int(char_at(str, i)))
-    end
-    return codes
+    return _to_char_codes(str)
 end
 
 export fn from_char_codes(codes)
-    let result = ""
-    for code in codes do
-        result = result + to_string(code)
-    end
-    return result
+    return _from_char_codes(codes)
 end
 
 # Formatting
