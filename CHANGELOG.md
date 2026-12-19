@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Interactive REPL results show their runtime type. Value previews use syntax
+  colors and wrap wide collections at item boundaries.
+- Inline predictions extend through the common prefix when several names
+  match. Tab also completes supported diagnostic codes after `:explain`.
+- The REPL highlights command names and dims comments while editing.
+
 ## 1.0.5
 
 - Use `:help COMMAND` for REPL command examples and `:help keys` for keyboard

@@ -1867,8 +1867,9 @@ fn evaluate(
 }
 
 fn terminal_preview(value: &Value) -> String {
-    let plain = preview(value);
-    if std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none() {
+    let terminal = std::io::stdout().is_terminal();
+    let plain = render_preview(value, terminal);
+    if terminal && env::var_os("NO_COLOR").is_none() {
         color_source(&plain)
     } else {
         plain
@@ -1878,6 +1879,12 @@ fn terminal_preview(value: &Value) -> String {
 /// Bounded, stable terminal output. Depth and item budgets also cover cycles in
 /// mutable arrays and dictionaries without changing the values themselves.
 fn preview(value: &Value) -> String {
+    render_preview(value, false)
+}
+
+fn render_preview(value: &Value, multiline: bool) -> String {
+    use unicode_width::UnicodeWidthStr;
+
     fn quote(mut value: &str) -> String {
         if let Some((end, _)) = value.char_indices().nth(160) {
             value = &value[..end];
@@ -1890,6 +1897,7 @@ fn preview(value: &Value) -> String {
         count: usize,
         values: impl Iterator<Item = T>,
         budget: &mut usize,
+        multiline: bool,
         mut render: impl FnMut(T, &mut usize) -> String,
     ) -> String
     where
@@ -1906,27 +1914,35 @@ fn preview(value: &Value) -> String {
         if count > result.len() {
             result.push(format!("… +{}", count - result.len()));
         }
-        result.join(", ")
+        let compact = result.join(", ");
+        if multiline && (compact.contains('\n') || compact.width() > 68) {
+            format!("\n  {}\n", result.join(",\n").replace('\n', "\n  "))
+        } else {
+            compact
+        }
     }
 
-    fn show(value: &Value, depth: usize, budget: &mut usize) -> String {
+    fn show(value: &Value, depth: usize, budget: &mut usize, multiline: bool) -> String {
         if depth == 0 || *budget == 0 {
             return "…".into();
         }
         *budget -= 1;
-        let next = |v, b: &mut usize| show(v, depth - 1, b);
+        let next = |v, b: &mut usize| show(v, depth - 1, b, multiline);
         match value {
             Value::String(s) => quote(s),
             Value::Array(values) => {
                 let v = values.borrow();
-                format!("[{}]", items(v.len(), v.iter(), budget, next))
+                format!("[{}]", items(v.len(), v.iter(), budget, multiline, next))
             }
-            Value::UniqueArray(v) => format!("{{|{}|}}", items(v.len(), v.iter(), budget, next)),
+            Value::UniqueArray(v) => format!(
+                "{{|{}|}}",
+                items(v.len(), v.iter(), budget, multiline, next)
+            ),
             Value::Dictionary(values) => {
                 let v = values.borrow();
                 let mut keys: Vec<_> = v.keys().collect();
                 keys.sort_unstable();
-                let body = items(keys.len(), keys.into_iter(), budget, |key, b| {
+                let body = items(keys.len(), keys.into_iter(), budget, multiline, |key, b| {
                     format!("{}: {}", quote(key), next(&v[key], b))
                 });
                 format!("{{{body}}}")
@@ -1936,7 +1952,7 @@ fn preview(value: &Value) -> String {
                 names.sort_unstable();
                 format!(
                     "collection{{{}}}",
-                    items(v.len(), names.into_iter(), budget, |s, b| {
+                    items(v.len(), names.into_iter(), budget, multiline, |s, b| {
                         *b -= 1;
                         quote(s)
                     })
@@ -1948,7 +1964,7 @@ fn preview(value: &Value) -> String {
             } => {
                 let mut keys: Vec<_> = fields.keys().collect();
                 keys.sort_unstable();
-                let body = items(keys.len(), keys.into_iter(), budget, |key, b| {
+                let body = items(keys.len(), keys.into_iter(), budget, multiline, |key, b| {
                     format!("{key}: {}", next(&fields[key], b))
                 });
                 format!("{struct_name} {{{body}}}")
@@ -1958,7 +1974,7 @@ fn preview(value: &Value) -> String {
                 names.sort_unstable();
                 format!(
                     "module {{{}}}",
-                    items(v.len(), names.into_iter(), budget, |s, b| {
+                    items(v.len(), names.into_iter(), budget, multiline, |s, b| {
                         *b -= 1;
                         s.to_owned()
                     })
@@ -1970,7 +1986,7 @@ fn preview(value: &Value) -> String {
         }
     }
 
-    show(value, 5, &mut 80)
+    show(value, 5, &mut 80, multiline)
 }
 
 #[cfg(test)]
@@ -2129,6 +2145,15 @@ mod tests {
                 assert_eq!(visible, prefix);
             }
         }
+    }
+
+    #[test]
+    fn wide_terminal_previews_wrap_at_collection_boundaries() {
+        let value = Value::array(vec![Value::String("東京".repeat(10)); 2]);
+        let wrapped = render_preview(&value, true);
+        assert_eq!(wrapped.lines().count(), 4);
+        assert!(wrapped.lines().nth(1).unwrap().starts_with("  \"東京"));
+        assert_eq!(preview(&value).lines().count(), 1);
     }
 
     #[test]

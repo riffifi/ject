@@ -74,7 +74,8 @@ retain them.
 In an interactive terminal, expression results show their runtime type, such
 as `integer = 42`. The `print` statement writes the values it is given.
 Input and value previews use the terminal palette. Set `NO_COLOR=1` for
-plain output. Piped results remain plain text.
+plain output. Wide collections are shown on indented lines in interactive
+terminals. Piped results remain compact plain text.
 
 ## Read and fix diagnostics
 

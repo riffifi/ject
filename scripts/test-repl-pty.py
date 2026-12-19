@@ -216,6 +216,11 @@ def main(executable):
             repl.fresh_prompt()
             repl.send("pré\x1b[Csum\r")
             repl.result(42, preview=True)
+            wide = "東京" * 10
+            repl.send(f'["{wide}", "{wide}"]\r')
+            repl.expect(rb'\r\narray = \[\r\n  (?:\x1b\[32m)?"')
+            repl.expect(rb"\r\n\]\r\n")
+            repl.fresh_prompt()
             # Complete a Unicode name in the middle without duplicating its tail.
             repl.send("récal + 1" + "\x1b[D" * len("al + 1") + "\t\r")
             repl.result(42)
