@@ -1695,6 +1695,25 @@ assert(text.extract_numbers("Value 42.") == [42.0])
     }
 
     #[test]
+    fn table_reports_malformed_row_widths() {
+        let result = run(r#"
+import "table" as table
+import "string" as text
+assert(table.render(["Name"], [["Ada"]]) == "+------+\n| Name |\n+------+\n| Ada  |\n+------+")
+for invalid in [[], [1, 2]]
+    let rejected = false
+    try
+        table.render(["Name"], [["Ada"], invalid])
+    catch error
+        rejected = text.contains_str(error, "table row 1 must have 1 cells")
+    end
+    assert(rejected)
+end
+"#);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn test_introspect_emits_json() {
         let j = crate::stdlib::introspect_native_kernel_json();
         assert!(j.contains("native_modules"));
