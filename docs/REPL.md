@@ -73,6 +73,39 @@ retain them.
 
 Syntax colors use the terminal palette. Set `NO_COLOR=1` for plain editing.
 
+## Read and fix diagnostics
+
+A diagnostic shows the severity, the code, and the source location when
+available. Read the message at the caret first, then look for a `help` line
+with a suggested fix. Try `:explain E3101` for a longer explanation of an
+import diagnostic. The REPL also explains `E1103`, `E2001`, `E3003`,
+`E3007`, and `W2001`. From your shell, use `ject --explain CODE`.
+
+In a multiline submission, line numbers start at the beginning of that
+submission. For `:load`, diagnostics can point to the source file. During
+`:restore`, evaluation diagnostics identify the journal cell unless they
+already point to an imported file.
+
+Try this in a fresh session.
+
+```ject
+fn answer()
+    let spare = 0
+    return 42
+end
+answer()
+```
+
+The function definition emits warning **W2001** for `spare`. The next call
+still prints `42`. Remove the binding or rename it to `_spare` if you intend
+to keep it unused. Top-level bindings can be used in later submissions, so a
+top-level binding does not warn merely because it has yet to be used.
+
+If a cell fails to parse or check, fix the highlighted source and submit it
+again. If execution fails, statements that already ran may have changed the
+session. Use `:bindings` to see what's available. For a file, use
+`:check PATH` to see parser and checker diagnostics before running it.
+
 ## Editing a whole submission
 
 Start `ject repl --cell` in a terminal to keep the whole submission editable.

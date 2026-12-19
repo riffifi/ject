@@ -1,6 +1,6 @@
 # The Ject guide
 
-This is the user guide and language reference for Ject 1.0.3. It starts with the
+This is the user guide and language reference for Ject 1.0.4. It starts with the
 smallest useful programs, then builds toward modules, packages, editor tooling, and
 the complete syntax. Package authors who need Rust should continue with
 [Packages and native libraries](PACKAGES.md).
@@ -869,11 +869,14 @@ Ject errors follow one stable shape:
 ```text
 error[E2001]: undefined variable `naem`
  --> src/main.ject:3:7
-  |
-3 | print naem
-  |       ^^^^ not found in this scope
+   |
+ 3 | print naem
+   |       ^^^^
   = help: did you mean `name`?
 ```
+
+For a longer explanation of a supported diagnostic, run
+`ject --explain E2001` from your shell or `:explain E2001` in the REPL.
 
 Codes identify the subsystem:
 

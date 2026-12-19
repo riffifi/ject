@@ -54,6 +54,9 @@ Checks syntax and names, not runtime errors. It does not initialize imports or a
     help(":edit", "NUMBER", "Open a history cell for editing without running it",
         "Example: :edit 1
 Requires an interactive terminal. Enter submits the edited cell; Ctrl+C discards it."),
+    help(":explain", "CODE", "Explain a diagnostic code and show how to fix it",
+        "Example: :explain E3101
+Use a code printed in a diagnostic heading. From the shell, run ject --explain CODE."),
     help(":help", "[COMMAND]", "List commands or show targeted help",
         "Example: :help load
 Type :help keys for keyboard shortcuts. Tab completes help topics."),
@@ -1055,6 +1058,7 @@ pub(crate) fn run(edit_cells: bool) {
                         interrupt.store(false, Ordering::Relaxed);
                         let outcome = evaluate(
                             &buffer,
+                            None,
                             statements,
                             tokens,
                             &mut interpreter,
@@ -1324,6 +1328,7 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
         .map_or((line, ""), |(verb, rest)| (verb, rest.trim()));
     match action {
         ":help" => show_help(path),
+        ":explain" => explain_diagnostic(path),
         ":bindings" => {
             let mut list = bindings
                 .iter()
@@ -1359,6 +1364,18 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
             }
         }
         _ => eprintln!("Unknown REPL command. Try :help."),
+    }
+}
+
+fn explain_diagnostic(code: &str) {
+    if code.is_empty() {
+        eprintln!("Usage: :explain CODE (for example, :explain E3101)");
+    } else if let Some(explanation) = diagnostic::explain(code) {
+        println!("{explanation}");
+    } else {
+        eprintln!(
+            "No REPL explanation available for {code:?}. See the original diagnostic for details."
+        );
     }
 }
 
@@ -1601,7 +1618,16 @@ fn load_cell(
         eprintln!("Load cancelled. Nothing ran.");
         return None;
     }
-    let outcome = evaluate(&source, statements, tokens, interpreter, linter, renderer);
+    let filename = format!("{path:?}");
+    let outcome = evaluate(
+        &source,
+        Some(&filename),
+        statements,
+        tokens,
+        interpreter,
+        linter,
+        renderer,
+    );
     match outcome {
         EvalOutcome::Complete => println!("Loaded {path:?}."),
         EvalOutcome::LintError => eprintln!("Cannot load {path:?}: nothing ran."),
@@ -1661,7 +1687,16 @@ fn restore_session(
             eprintln!("Restore cancelled after {index} of {count} cells.");
             return index != 0;
         }
-        let outcome = evaluate(&source, statements, tokens, interpreter, linter, renderer);
+        let cell = format!("<journal cell {}>", index + 1);
+        let outcome = evaluate(
+            &source,
+            Some(&cell),
+            statements,
+            tokens,
+            interpreter,
+            linter,
+            renderer,
+        );
         if outcome != EvalOutcome::Complete {
             eprintln!(
                 "Restore stopped at cell {} of {count}. Earlier effects were not undone.",
@@ -1711,6 +1746,7 @@ fn finish_evaluation(
 
 fn evaluate(
     source: &str,
+    filename: Option<&str>,
     statements: Vec<ject::ast::Stmt>,
     tokens: PositionedTokens,
     interpreter: &mut Interpreter,
@@ -1722,9 +1758,7 @@ fn evaluate(
         .with_tokens_and_source(tokens, source.to_string());
     let (diagnostics, has_errors) = candidate.lint_repl(&statements);
     for diag in &diagnostics {
-        if diag.level == diagnostic::DiagnosticLevel::Error {
-            renderer.render(diag, None, Some(source));
-        }
+        renderer.render(diag, filename, Some(source));
     }
     if has_errors {
         return EvalOutcome::LintError;
@@ -1739,7 +1773,7 @@ fn evaluate(
             if error.message == "Interrupted" {
                 println!("\n^C");
             } else {
-                super::render_runtime(renderer, &error.message, None, source);
+                super::render_runtime(renderer, &error.message, filename, source);
             }
             // Keep definitions that actually ran, but never perform the execution
             // again or remember signatures declared after the error.

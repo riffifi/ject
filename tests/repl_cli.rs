@@ -491,3 +491,81 @@ fn save_exports_selected_multiline_cells_in_order_without_running_them() {
     assert!(script.status.success(), "{:?}", script.stderr);
     assert_eq!(String::from_utf8_lossy(&script.stdout).trim(), "42");
 }
+
+#[test]
+fn evaluation_displays_actionable_warnings_without_rejecting_the_cell() {
+    let (out, err) = repl(concat!(
+        "fn answer()\n",
+        "    let spare = 0\n",
+        "    return 42\n",
+        "end\n",
+        "answer()\n",
+        "exit\n",
+    ));
+    assert!(err.contains("unused variable `spare`"), "{err}");
+    assert!(err.contains("prefix its name"), "{err}");
+    assert!(err.contains("^^^^^"), "{err}");
+    assert!(output_lines(&out).any(|line| line == "42"), "{out}");
+}
+
+#[test]
+fn load_reports_checker_errors_at_the_source_path() {
+    let root = Scratch::new();
+    std::fs::write(root.0.join("broken.ject"), "# first line\nmissing_name\n").unwrap();
+
+    let (_, err) = repl_in(":load broken.ject\nexit\n", &root.0);
+
+    assert!(err.contains("\"broken.ject\":2:"), "{err}");
+    assert!(err.contains("missing_name"), "{err}");
+}
+
+#[test]
+fn explain_describes_codes_without_changing_live_bindings() {
+    let (out, err) = repl(concat!(
+        "let total = 42\n",
+        ":help explain\n",
+        ":explain e2001\n",
+        ":explain W2001\n",
+        ":explain NOT_A_CODE\n",
+        "total\n",
+        "exit\n",
+    ));
+    assert!(out.contains("Usage: :explain CODE"), "{out}");
+    assert!(
+        out.contains("E2001: The checker rejected the source"),
+        "{out}"
+    );
+    assert!(
+        out.contains("W2001: The checker found a potential issue"),
+        "{out}"
+    );
+    assert!(err.contains("No REPL explanation available"), "{err}");
+    assert!(output_lines(&out).any(|line| line == "42"), "{out}");
+}
+
+#[test]
+fn assignments_keep_live_mutability_when_a_cell_shadows_builtins() {
+    let (out, err) = repl(concat!(
+        "let inf = 1\n",
+        "inf = 42\n",
+        "inf\n",
+        "let len = 2\n",
+        "len = 43\n",
+        "len\n",
+        "exit\n",
+    ));
+    assert!(!err.contains("error["), "{err}");
+    assert!(err.contains("warning[W2001]: variable `len`"), "{err}");
+    assert!(output_lines(&out).any(|line| line == "42"), "{out}");
+    assert!(output_lines(&out).any(|line| line == "43"), "{out}");
+}
+
+#[test]
+fn typo_suggestions_appear_after_the_source_excerpt() {
+    let (_, err) = repl("let name = 1\nnaem\nexit\n");
+    let heading = err.find("undefined variable `naem`").unwrap();
+    let source = err.find("| naem").unwrap();
+    let help = err.find("= help: did you mean `name`?").unwrap();
+    assert!(heading < source && source < help, "{err}");
+    assert!(err[source..help].contains("| ^^^^"), "{err}");
+}

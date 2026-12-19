@@ -81,3 +81,30 @@ fn arithmetic_overflow_exits_with_a_language_diagnostic() {
     assert!(stderr.contains("E3008"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+#[test]
+fn explain_prints_recovery_guidance_and_rejects_invalid_arguments() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ject"))
+        .args(["--explain", "e3007"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let explanation = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        explanation.contains("E3007: Cannot reassign"),
+        "{explanation}"
+    );
+    assert!(explanation.contains("let count = 0"), "{explanation}");
+
+    for args in [vec![], vec!["UNKNOWN"], vec!["E3007", "E2001"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ject"))
+            .arg("--explain")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("E4001"));
+    }
+}
