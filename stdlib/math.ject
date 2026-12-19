@@ -271,6 +271,12 @@ end
 
 # Linear interpolation
 export fn lerp(a, b, t)
+    # Opposite-sign finite endpoints may overflow when subtracted.
+    if t >= 0 and t <= 1 and a > -inf and a < inf and b > -inf and b < inf
+        if (a < 0 and b > 0) or (a > 0 and b < 0)
+            return a * (1 - t) + b * t
+        end
+    end
     return a + (b - a) * t
 end
 
