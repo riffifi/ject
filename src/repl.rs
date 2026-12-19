@@ -643,13 +643,22 @@ impl Hinter for ReplHelper {
             return None;
         }
         let (start, candidates) = self.candidates(line, false);
-        match candidates.as_slice() {
-            [candidate] if start < pos => candidate
-                .strip_prefix(&line[start..])
-                .filter(|suffix| !suffix.is_empty())
-                .map(str::to_owned),
-            _ => None,
-        }
+        let prefix = line.get(start..pos).filter(|prefix| !prefix.is_empty())?;
+        let first = candidates.first()?.strip_prefix(prefix)?;
+        let shared = candidates
+            .iter()
+            .skip(1)
+            .try_fold(first, |shared, candidate| {
+                let suffix = candidate.strip_prefix(prefix)?;
+                let bytes = shared
+                    .chars()
+                    .zip(suffix.chars())
+                    .take_while(|(left, right)| left == right)
+                    .map(|(ch, _)| ch.len_utf8())
+                    .sum::<usize>();
+                Some(&shared[..bytes])
+            })?;
+        (!shared.is_empty()).then(|| shared.to_owned())
     }
 }
 impl Highlighter for ReplHelper {

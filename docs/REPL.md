@@ -23,8 +23,8 @@ until it returns.
   For a local module, type `import "./` or `import {name} from "../` and
   press Tab to complete directories and `.ject` files. Local paths are
   relative to the directory where you opened the REPL. Tab never loads the
-  module. Right Arrow at the end of the line accepts a unique inline
-  suggestion for names. Comments and ordinary strings are left alone.
+  module. Right Arrow at the end of the line accepts the inline suggestion. When
+  several names match, the suggestion extends only as far as their shared prefix. Comments and ordinary strings are left alone.
 - **`:help COMMAND`** gives syntax and an example, such as `:help restore`.
   Use `:help keys` for shortcuts. Typing help never runs the target command.
 - **`:imports [PREFIX]`** lists copyable import statements for standard modules
