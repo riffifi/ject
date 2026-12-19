@@ -185,6 +185,22 @@ impl ReplHelper {
                         .collect(),
                 );
             }
+            if let Some(raw) = head
+                .strip_prefix(":explain")
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+            {
+                let prefix = raw.trim_start();
+                let uppercase = prefix.to_ascii_uppercase();
+                return (
+                    before.len() - prefix.len(),
+                    diagnostic::explanation_codes()
+                        .filter_map(|code| {
+                            let suffix = code.strip_prefix(&uppercase)?;
+                            Some(format!("{prefix}{suffix}"))
+                        })
+                        .collect(),
+                );
+            }
             if let Some(raw) = head.strip_prefix(":imports ") {
                 let prefix = raw.trim_start();
                 return (
@@ -664,6 +680,11 @@ impl Hinter for ReplHelper {
 impl Highlighter for ReplHelper {
     fn highlight<'h>(&self, line: &'h str, _pos: usize) -> Cow<'h, str> {
         if self.color && line.len() <= 4096 {
+            if self.pending.is_empty() {
+                if let Some(command) = color_command(line) {
+                    return Cow::Owned(command);
+                }
+            }
             return Cow::Owned(color_source(line));
         }
         Cow::Borrowed(line)
@@ -681,8 +702,37 @@ impl Highlighter for ReplHelper {
         }
     }
 }
+fn color_command(line: &str) -> Option<String> {
+    let command = line.trim_start();
+    if !command.starts_with(':') {
+        return None;
+    }
+    let start = line.len() - command.len();
+    let end = start + command.find(char::is_whitespace).unwrap_or(command.len());
+    Some(format!(
+        "{}\x1b[36m{}\x1b[0m{}",
+        &line[..start],
+        &line[start..end],
+        &line[end..]
+    ))
+}
+
 fn color_source(line: &str) -> String {
     use crate::lexer::Token::*;
+
+    fn write_gap(output: &mut std::string::String, gap: &str) {
+        // The lexer skips complete comments and the whitespace around them.
+        if let Some(start) = gap.find('#') {
+            output.push_str(&gap[..start]);
+            output.push_str("\x1b[2m");
+            output.push_str(gap[start..].trim_end());
+            output.push_str("\x1b[0m");
+            output.push_str(&gap[gap.trim_end().len()..]);
+        } else {
+            output.push_str(gap);
+        }
+    }
+
     let offsets: Vec<_> = line
         .char_indices()
         .map(|(byte, _)| byte)
@@ -711,7 +761,7 @@ fn color_source(line: &str) -> String {
             UnterminatedComment => "\x1b[2m",
             _ => "",
         };
-        output.push_str(&line[previous..start]);
+        write_gap(&mut output, &line[previous..start]);
         output.push_str(color);
         output.push_str(&line[start..end]);
         if !color.is_empty() {
@@ -719,7 +769,7 @@ fn color_source(line: &str) -> String {
         }
         previous = end;
     }
-    output.push_str(&line[previous..]);
+    write_gap(&mut output, &line[previous..]);
     output
 }
 
@@ -2025,11 +2075,31 @@ mod tests {
     }
 
     #[test]
+    fn explain_completion_uses_the_diagnostic_catalog() {
+        let helper = ReplHelper::default();
+        assert_eq!(
+            helper.candidates(":explain e31", false),
+            (9, vec!["e3101".into()])
+        );
+        assert!(helper.candidates(":explain X", false).1.is_empty());
+    }
+
+    #[test]
+    fn colors_command_names_without_treating_paths_as_source() {
+        let input = "  :load \"東京 #1.ject\"";
+        assert_eq!(
+            color_command(input).as_deref(),
+            Some("  \x1b[36m:load\x1b[0m \"東京 #1.ject\"")
+        );
+        assert!(color_command("let path = \":load\"").is_none());
+    }
+
+    #[test]
     fn colors_keep_unicode_source_and_comment_bytes_unchanged() {
         let code = "let café = \"🫖\" # trailing 41";
         assert_eq!(
             color_source(code),
-            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m # trailing 41"
+            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m \x1b[2m# trailing 41\x1b[0m"
         );
     }
 
@@ -2038,6 +2108,7 @@ mod tests {
         for source in [
             r#"import {PI, sin} from "math""#,
             "#* unfinished",
+            "#* complete 🫖 *# 42 # trailing",
             "fn naïve(🫖)\nend",
             r#"let a = "escaped \" quote\n""#,
             "point.x + [1, 2][0]",

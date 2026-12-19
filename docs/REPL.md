@@ -80,7 +80,7 @@ plain output. Piped results remain plain text.
 
 A diagnostic shows the severity, the code, and the source location when
 available. Read the message at the caret first, then look for a `help` line
-with a suggested fix. Try `:explain E3101` for a longer explanation of an
+with a suggested fix. Tab completes known codes after `:explain`. Try `:explain E3101` for a longer explanation of an
 import diagnostic. The REPL also explains `E1103`, `E2001`, `E3003`,
 `E3007`, and `W2001`. From your shell, use `ject --explain CODE`.
 
