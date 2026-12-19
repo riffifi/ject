@@ -2,11 +2,17 @@
 
 ## Unreleased
 
+## 1.0.6
+
 - Interactive REPL results show their runtime type. Value previews use syntax
   colors and wrap wide collections at item boundaries.
 - Inline predictions extend through the common prefix when several names
   match. Tab also completes supported diagnostic codes after `:explain`.
 - The REPL highlights command names and dims comments while editing.
+- Fix Unicode character-code round trips, Unicode-aware word counting, and
+  extracting decimal numbers from text containing standalone punctuation.
+- Correct signed array rotations and handle stalled or overflowing range steps.
+- Report malformed table rows before rendering.
 
 ## 1.0.5
 

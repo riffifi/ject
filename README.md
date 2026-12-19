@@ -4,7 +4,7 @@ Ject is a small, dynamically typed language for scripts, applications, and libra
 It pairs readable, expression-friendly syntax with one tool for running code, checking
 projects, testing packages, managing dependencies, and building optional Rust extensions.
 
-The current language version is **1.0.5**.
+The current language version is **1.0.6**.
 
 ```ject
 const greeting = "Hello"
