@@ -1310,7 +1310,7 @@ if true then 1 else 2 end";
             }
         }
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = std::path::Path::new(".");
         let mut files = Vec::new();
         for directory in ["stdlib", "examples"] {
             collect(&root.join(directory), &mut files);
@@ -1327,7 +1327,7 @@ if true then 1 else 2 end";
 
     #[test]
     fn all_documented_ject_examples_parse() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = std::path::Path::new(".");
         for relative in ["README.md", "docs/DOCS.md", "docs/PACKAGES.md"] {
             let path = root.join(relative);
             let document = std::fs::read_to_string(&path).expect("read documentation");
@@ -1367,7 +1367,7 @@ if true then 1 else 2 end";
 
     #[test]
     fn release_documents_name_the_package_version() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = std::path::Path::new(".");
         let version = env!("CARGO_PKG_VERSION");
         for relative in ["README.md", "docs/DOCS.md", "docs/PACKAGES.md"] {
             let document = std::fs::read_to_string(root.join(relative)).unwrap();
