@@ -1356,6 +1356,38 @@ fn save_cells(history: &DefaultHistory, selection: &str) -> Result<(usize, PathB
 const INSPECTION_USAGE: &str =
     "Use a binding or member name, for example :inspect math.gcd or :inspect rows[0].name";
 
+// A unique one-edit match is actionable. Leave ambiguous guesses to Tab.
+fn nearby_name<'a>(input: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let input: Vec<_> = input
+        .chars()
+        .flat_map(char::to_lowercase)
+        .take(65)
+        .collect();
+    if !(3..=64).contains(&input.len()) {
+        return None;
+    }
+    let mut matches = names.into_iter().filter(|name| {
+        let candidate: Vec<_> = name.chars().flat_map(char::to_lowercase).take(66).collect();
+        let common = input
+            .iter()
+            .zip(&candidate)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let left = &input[common..];
+        let right = &candidate[common..];
+        match (left, right) {
+            ([], []) => true,
+            ([_, tail @ ..], _) if tail == right => true,
+            (_, [_, tail @ ..]) if left == tail => true,
+            ([_, a @ ..], [_, b @ ..]) if a == b => true,
+            ([a, b, rest @ ..], [c, d, tail @ ..]) => a == d && b == c && rest == tail,
+            _ => false,
+        }
+    });
+    let suggestion = matches.next()?;
+    matches.next().is_none().then_some(suggestion)
+}
+
 fn show_help(topic: &str) {
     if topic.is_empty() {
         for command in COMMANDS {
@@ -1377,7 +1409,15 @@ fn show_help(topic: &str) {
             command.detail
         );
     } else {
-        eprintln!("Unknown help topic. Type :help to list commands.");
+        let topics = COMMANDS
+            .iter()
+            .map(|command| &command.name[1..])
+            .chain(["keys"]);
+        if let Some(suggestion) = nearby_name(topic, topics) {
+            eprintln!("Unknown help topic. Try :help {suggestion}.");
+        } else {
+            eprintln!("Unknown help topic. Type :help to list commands.");
+        }
     }
 }
 
@@ -1417,12 +1457,26 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
             if !found {
                 if parts.is_empty() {
                     eprintln!("No binding named {path:?}");
+                    if let Some(suggestion) = nearby_name(path, bindings.keys().map(String::as_str))
+                    {
+                        eprintln!("Try {action} {suggestion}.");
+                    }
                 } else {
                     eprintln!("No binding or member matches {path:?}");
                 }
             }
         }
-        _ => eprintln!("Unknown REPL command. Try :help."),
+        _ => {
+            let names = COMMANDS.iter().map(|command| &command.name[1..]);
+            if let Some(suggestion) = action
+                .strip_prefix(':')
+                .and_then(|name| nearby_name(name, names))
+            {
+                eprintln!("Unknown REPL command. Try :{suggestion} or :help {suggestion}.");
+            } else {
+                eprintln!("Unknown REPL command. Try :help.");
+            }
+        }
     }
 }
 
