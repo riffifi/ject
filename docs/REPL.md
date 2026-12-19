@@ -71,7 +71,8 @@ secrets directly: even with disk history disabled, terminal scrollback can
 retain them.
 
 
-Syntax colors use the terminal palette. Set `NO_COLOR=1` for plain editing.
+Input and value previews use the terminal palette. Set `NO_COLOR=1` for
+plain output. Piped results remain plain text.
 
 ## Read and fix diagnostics
 

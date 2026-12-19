@@ -1429,7 +1429,11 @@ fn inspect_path(display: &str, value: &Value, path: &[InspectPart], action: &str
     let Some((part, rest)) = path.split_first() else {
         match action {
             ":members" => list_members(display, value),
-            ":inspect" => println!("{display}: {} = {}", value.type_name(), preview(value)),
+            ":inspect" => println!(
+                "{display}: {} = {}",
+                value.type_name(),
+                terminal_preview(value)
+            ),
             _ => println!("{display}: {}", value.type_name()),
         }
         return true;
@@ -1766,7 +1770,7 @@ fn evaluate(
     let mut completed = 0;
     let mut outcome = EvalOutcome::Complete;
     match interpreter.interpret_repl_record(&statements, &mut completed) {
-        Ok(Some(result)) => println!("{}", preview(&result)),
+        Ok(Some(result)) => println!("{}", terminal_preview(&result)),
         Ok(_) => {}
         Err(error) => {
             outcome = EvalOutcome::RuntimeError;
@@ -1795,6 +1799,15 @@ fn evaluate(
     candidate.retain_repl_bindings(&live);
     *linter = candidate;
     outcome
+}
+
+fn terminal_preview(value: &Value) -> String {
+    let plain = preview(value);
+    if std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none() {
+        color_source(&plain)
+    } else {
+        plain
+    }
 }
 
 /// Bounded, stable terminal output. Depth and item budgets also cover cycles in

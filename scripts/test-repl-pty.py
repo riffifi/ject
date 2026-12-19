@@ -56,7 +56,10 @@ class Session:
         self.expect(rb"\x1b\[\?2004h\r\x1b\[K>> ")
 
     def result(self, number):
-        self.expect(rb"\r\n" + str(number).encode() + rb"\r\n")
+        if "NO_COLOR" in os.environ:
+            self.expect(rb"\r\n" + str(number).encode() + rb"\r\n")
+        else:
+            self.expect(rb"\r\n\x1b\[33m" + str(number).encode() + rb"\x1b\[0m\r\n")
         self.prompt()
 
     def finish(self):
@@ -222,7 +225,7 @@ def main(executable):
             repl.send('let records = [{nested: {answer: 42}}]\r')
             repl.prompt()
             repl.send(":inspect records[0].nested.an\t\r")
-            repl.expect(rb"records\[0\]\.nested\.answer: integer = 42\r\n")
+            repl.expect(rb"records\[0\]\.nested\.answer: integer = (?:\x1b\[33m)?42(?:\x1b\[0m)?\r\n")
             repl.prompt()
             repl.send(":members records[0].nested\r")
             repl.expect(rb'"answer": integer')
