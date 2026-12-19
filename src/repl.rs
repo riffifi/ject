@@ -5,7 +5,7 @@ use crate::{
 use rustyline::completion::{Completer, Pair};
 use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
-use rustyline::hint::Hinter;
+use rustyline::hint::{Hint, Hinter};
 use rustyline::history::{DefaultHistory, History as _, SearchDirection};
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{
@@ -91,7 +91,7 @@ Numbers are relative to the most recent submission."),
 ];
 
 const KEY_HELP: &str = "Tab: complete names, paths and commands
-Right Arrow: accept a unique hint at the end of the line
+Right Arrow: accept the inline suggestion at the end of the line
 Up/Down: browse history; Ctrl+R: search history
 Ctrl+C: cancel input or interrupt a running Ject loop
 Ctrl+D: exit at an empty prompt
@@ -106,12 +106,42 @@ const KEYWORDS: &[&str] = &[
 #[derive(Default)]
 struct BindingInfo {
     kind: String,
+    size: Option<usize>,
+}
+
+impl BindingInfo {
+    fn new(value: &Value) -> Self {
+        Self {
+            kind: value
+                .type_name()
+                .chars()
+                .filter(|&ch| !unsafe_path_character(ch))
+                .take(48)
+                .collect(),
+            size: match value {
+                Value::Array(items) => Some(items.borrow().len()),
+                Value::Dictionary(items) => Some(items.borrow().len()),
+                Value::UniqueArray(items) => Some(items.len()),
+                Value::Collection(items) => Some(items.len()),
+                Value::ModuleObject(items) => Some(items.len()),
+                Value::StructInstance { fields, .. } => Some(fields.len()),
+                _ => None,
+            },
+        }
+    }
+
+    fn description(&self) -> String {
+        match self.size {
+            Some(size) => format!("({}, {size})", self.kind),
+            None => format!("({})", self.kind),
+        }
+    }
 }
 
 #[derive(Default)]
 struct ReplHelper {
     bindings: BTreeMap<String, BindingInfo>,
-    completion_members: BTreeMap<String, BTreeSet<String>>,
+    completion_members: BTreeMap<String, BTreeMap<String, BindingInfo>>,
     import_names: BTreeSet<String>,
     pending: String,
     cell_mode: bool,
@@ -132,12 +162,7 @@ impl ReplHelper {
         self.completion_members.clear();
         let mut budget = 8192;
         interpreter.visit_repl_bindings(|name, value| {
-            self.bindings.insert(
-                name.into(),
-                BindingInfo {
-                    kind: value.type_name().into(),
-                },
-            );
+            self.bindings.insert(name.into(), BindingInfo::new(value));
             let mut per_binding = budget.min(128);
             let initial = per_binding;
             snapshot_members(
@@ -318,25 +343,41 @@ impl ReplHelper {
     }
 
     fn member_candidates(&self, before: &str, start: usize) -> Option<Vec<String>> {
-        let ident = |c: char| c == '_' || c.is_alphanumeric();
-        let object = before[..start].strip_suffix('.')?;
-        let object_start = object
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| !ident(c) && !matches!(c, '.' | '[' | ']'))
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let path = &object[object_start..];
+        let path = member_path(&before[..start])?;
         let prefix = &before[start..];
         Some(
             self.completion_members
                 .get(path)
                 .into_iter()
-                .flatten()
-                .filter(|s| s.starts_with(prefix))
+                .flat_map(|members| members.keys())
+                .filter(|name| name.starts_with(prefix))
                 .cloned()
                 .collect(),
         )
     }
+
+    fn candidate_binding(&self, head: &str, name: &str) -> Option<&BindingInfo> {
+        if let Some(path) = member_path(head) {
+            return self.completion_members.get(path)?.get(name);
+        }
+        let command = head.trim_start();
+        if command.starts_with(':')
+            && !matches!(head.trim(), ":type" | ":inspect" | ":members" | ":bindings")
+        {
+            return None;
+        }
+        self.bindings.get(name)
+    }
+}
+
+fn member_path(head: &str) -> Option<&str> {
+    let object = head.strip_suffix('.')?;
+    let start = object
+        .char_indices()
+        .rev()
+        .find(|&(_, ch)| !(ch == '_' || ch.is_alphanumeric() || matches!(ch, '.' | '[' | ']')))
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    Some(&object[start..])
 }
 
 fn completion_key(name: &str) -> bool {
@@ -350,7 +391,7 @@ fn snapshot_members(
     value: &Value,
     depth: usize,
     budget: &mut usize,
-    output: &mut BTreeMap<String, BTreeSet<String>>,
+    output: &mut BTreeMap<String, BTreeMap<String, BindingInfo>>,
 ) {
     use std::collections::HashMap;
     if depth == 0 || *budget == 0 {
@@ -371,7 +412,9 @@ fn snapshot_members(
         if !keys.is_empty() {
             output.insert(
                 path.to_owned(),
-                keys.iter().map(|name| (*name).clone()).collect(),
+                keys.iter()
+                    .map(|&name| (name.clone(), BindingInfo::new(&map[name])))
+                    .collect(),
             );
         }
         for key in keys {
@@ -430,7 +473,15 @@ impl Completer for ReplHelper {
             ),
             None => self.candidates(before, pos == line.len()),
         };
-        Ok((start, completion_pairs(line, start, pos, candidates)))
+        let mut pairs = completion_pairs(line, start, pos, candidates);
+        if paths.is_none() {
+            for pair in &mut pairs {
+                if let Some(binding) = self.candidate_binding(&before[..start], &pair.display) {
+                    pair.display = format!("{}  {}", pair.display, binding.description());
+                }
+            }
+        }
+        Ok((start, pairs))
     }
 }
 
@@ -651,15 +702,66 @@ fn unsafe_path_character(ch: char) -> bool {
                 | '\u{2066}'..='\u{2069}'
         )
 }
-impl Hinter for ReplHelper {
-    type Hint = String;
+struct ReplHint {
+    display: String,
+    insertion_end: usize,
+}
 
-    fn hint(&self, line: &str, pos: usize, _: &Context<'_>) -> Option<String> {
+impl Hint for ReplHint {
+    fn display(&self) -> &str {
+        &self.display
+    }
+
+    fn completion(&self) -> Option<&str> {
+        Some(&self.display[..self.insertion_end])
+    }
+}
+
+impl From<String> for ReplHint {
+    fn from(display: String) -> Self {
+        Self {
+            insertion_end: display.len(),
+            display,
+        }
+    }
+}
+
+impl Hinter for ReplHelper {
+    type Hint = ReplHint;
+
+    fn hint(&self, line: &str, pos: usize, context: &Context<'_>) -> Option<ReplHint> {
         if pos != line.len() || line.trim().is_empty() || line.len() + self.pending.len() > 4096 {
             return None;
         }
+        self.name_hint(line).or_else(|| {
+            if !self.pending.is_empty() || line.chars().take(3).count() < 3 || line.contains('\n') {
+                return None;
+            }
+            let history = context.history();
+            let start = context.history_index().min(history.len().checked_sub(1)?);
+            for index in (0..=start).rev().take(128) {
+                let Some(entry) = history.get(index, SearchDirection::Reverse).ok().flatten()
+                else {
+                    continue;
+                };
+                if let Some(suffix) = entry.entry.strip_prefix(line) {
+                    if !suffix.is_empty()
+                        && suffix.len() <= 256
+                        && !suffix.chars().any(unsafe_path_character)
+                    {
+                        return Some(suffix.to_owned().into());
+                    }
+                }
+            }
+            None
+        })
+    }
+}
+
+impl ReplHelper {
+    fn name_hint(&self, line: &str) -> Option<ReplHint> {
         let (start, candidates) = self.candidates(line, false);
-        let prefix = line.get(start..pos).filter(|prefix| !prefix.is_empty())?;
+        let prefix = line.get(start..).filter(|prefix| !prefix.is_empty())?;
         let first = candidates.first()?.strip_prefix(prefix)?;
         let shared = candidates
             .iter()
@@ -674,7 +776,17 @@ impl Hinter for ReplHelper {
                     .sum::<usize>();
                 Some(&shared[..bytes])
             })?;
-        (!shared.is_empty()).then(|| shared.to_owned())
+        if shared.is_empty() {
+            return None;
+        }
+        let mut hint = ReplHint::from(shared.to_owned());
+        if candidates.len() == 1 {
+            if let Some(binding) = self.candidate_binding(&line[..start], &candidates[0]) {
+                hint.display.push_str("  ");
+                hint.display.push_str(&binding.description());
+            }
+        }
+        Some(hint)
     }
 }
 impl Highlighter for ReplHelper {
@@ -694,11 +806,20 @@ impl Highlighter for ReplHelper {
         self.color && line.len() <= 4096
     }
 
+    fn highlight_candidate<'h>(&self, candidate: &'h str, _: CompletionType) -> Cow<'h, str> {
+        if self.color {
+            if let Some((name, details)) = candidate.split_once("  (") {
+                return Cow::Owned(format!("{name}  \x1b[2m({details}\x1b[0m"));
+            }
+        }
+        Cow::Borrowed(candidate)
+    }
+
     fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
         if !self.color {
             Cow::Borrowed(hint)
         } else {
-            Cow::Owned(format!("\x1b[2m{hint}\x1b[0m"))
+            Cow::Owned(format!("\x1b[2;36m{hint}\x1b[0m"))
         }
     }
 }
@@ -741,6 +862,7 @@ fn color_source(line: &str) -> String {
     let mut lexer = Lexer::new(line);
     let mut output = std::string::String::with_capacity(line.len());
     let mut previous = 0;
+    let mut declaration = false;
     loop {
         let token = lexer.next_token();
         if token.token == Eof {
@@ -757,10 +879,21 @@ fn color_source(line: &str) -> String {
             Fn | Lambda | End | Let | Const | If | Else | ElseIf | Then | While | For | Do | In
             | Return | Throw | Break | Continue | Try | Catch | Import | Export | From | As
             | Match | When | Struct | New | To => "\x1b[36m",
+            Identifier(_) if declaration => "\x1b[1;34m",
+            Identifier(_) if line[end..].trim_start().starts_with('(') => "\x1b[34m",
+            Plus | Minus | Star | Slash | Percent | Equal | EqualEqual | BangEqual | Less
+            | Greater | LessEqual | GreaterEqual | And | Or | Bang | PlusEqual | MinusEqual
+            | StarEqual | SlashEqual | PercentEqual | PlusPlus | MinusMinus | DotDot | Arrow => {
+                "\x1b[35m"
+            }
+            LeftParen | RightParen | LeftBracket | RightBracket | LeftBrace | RightBrace
+            | LeftBracePipe | RightPipeBrace | Comma | Dot | Colon | Semicolon => "\x1b[2m",
+            Invalid('…') => "\x1b[2m",
             Invalid(_) | InvalidNumber(_) => "\x1b[31m",
             UnterminatedComment => "\x1b[2m",
             _ => "",
         };
+        declaration = matches!(token.token, Let | Const | Fn | Struct);
         write_gap(&mut output, &line[previous..start]);
         output.push_str(color);
         output.push_str(&line[start..end]);
@@ -1857,8 +1990,33 @@ fn evaluate(
             let _ = candidate.lint_repl(&statements[..completed]);
         }
     }
+    use ject::ast::Stmt;
+    let binding_preview = if outcome == EvalOutcome::Complete
+        && filename.is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+    {
+        match statements.last() {
+            Some(
+                Stmt::Let { name, .. }
+                | Stmt::Const { name, .. }
+                | Stmt::Function { name, .. }
+                | Stmt::Struct { name, .. },
+            ) => Some(name.as_str()),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let mut live = HashSet::new();
-    interpreter.visit_repl_bindings(|name, _| {
+    interpreter.visit_repl_bindings(|name, value| {
+        if binding_preview == Some(name) {
+            println!(
+                "{name}: {} = {}",
+                value.type_name(),
+                terminal_preview(value)
+            );
+        }
         live.insert(name.to_owned());
     });
     candidate.retain_repl_bindings(&live);
@@ -1903,6 +2061,32 @@ fn render_preview(value: &Value, multiline: bool) -> String {
             return format!("{value:?}…");
         }
         format!("{value:?}")
+    }
+
+    fn short_name(name: &str) -> String {
+        match name.char_indices().nth(64) {
+            Some((end, _)) => format!("{}…", &name[..end]),
+            None => name.to_owned(),
+        }
+    }
+
+    fn parameter_preview(parameter: &ject::ast::Parameter) -> String {
+        use ject::ast::Expr;
+
+        let name = short_name(&parameter.name);
+        let Some(mut default) = parameter.default_value.as_ref() else {
+            return name;
+        };
+        while let Expr::Located { expression, .. } = default {
+            default = expression;
+        }
+        let default = match default {
+            Expr::String(value) => quote(value),
+            Expr::Identifier(name) => short_name(name),
+            Expr::Integer(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil => default.to_string(),
+            _ => "…".into(),
+        };
+        format!("{name} = {default}")
     }
 
     fn items<'a, T>(
@@ -1991,6 +2175,39 @@ fn render_preview(value: &Value, multiline: bool) -> String {
                         s.to_owned()
                     })
                 )
+            }
+            Value::Function { params, .. } | Value::ModuleFunction { params, .. } if multiline => {
+                let body = items(
+                    params.len(),
+                    params.iter(),
+                    budget,
+                    multiline,
+                    |parameter, b| {
+                        *b -= 1;
+                        parameter_preview(parameter)
+                    },
+                );
+                format!("fn({body})")
+            }
+            Value::Lambda { params, .. } if multiline => {
+                let body = items(params.len(), params.iter(), budget, multiline, |name, b| {
+                    *b -= 1;
+                    short_name(name)
+                });
+                format!("lambda({body})")
+            }
+            Value::StructDefinition { name, fields } if multiline => {
+                let body = items(
+                    fields.len(),
+                    fields.iter(),
+                    budget,
+                    multiline,
+                    |field, b| {
+                        *b -= 1;
+                        short_name(field)
+                    },
+                );
+                format!("struct {} {{{body}}}", short_name(name))
             }
             Value::Native(_) => format!("<{}>", value.type_name()),
             Value::Error(s) => format!("error {}", quote(s)),
@@ -2127,7 +2344,7 @@ mod tests {
         let code = "let café = \"🫖\" # trailing 41";
         assert_eq!(
             color_source(code),
-            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m \x1b[2m# trailing 41\x1b[0m"
+            "\x1b[36mlet\x1b[0m \x1b[1;34mcafé\x1b[0m \x1b[35m=\x1b[0m \x1b[32m\"🫖\"\x1b[0m \x1b[2m# trailing 41\x1b[0m"
         );
     }
 
@@ -2150,7 +2367,15 @@ mod tests {
             {
                 let prefix = &source[..end];
                 let visible = [
-                    "\x1b[0m", "\x1b[2m", "\x1b[31m", "\x1b[32m", "\x1b[33m", "\x1b[36m",
+                    "\x1b[0m",
+                    "\x1b[2m",
+                    "\x1b[31m",
+                    "\x1b[32m",
+                    "\x1b[33m",
+                    "\x1b[36m",
+                    "\x1b[1;34m",
+                    "\x1b[34m",
+                    "\x1b[35m",
                 ]
                 .into_iter()
                 .fold(color_source(prefix), |s, ansi| s.replace(ansi, ""));
