@@ -24,7 +24,11 @@ until it returns.
   press Tab to complete directories and `.ject` files. Local paths are
   relative to the directory where you opened the REPL. Tab never loads the
   module. Right Arrow at the end of the line accepts the inline suggestion. When
-  several names match, the suggestion extends only as far as their shared prefix. Comments and ordinary strings are left alone.
+  several names match, name completion extends only as far as their shared
+  prefix. When name completion has no suffix, a matching recent, single-line
+  history entry can supply the suggestion. History predictions start after three
+  characters. A unique binding suggestion and Tab's candidate list show the
+  binding's type and, for containers, its size. Set `NO_COLOR=1` to disable REPL colors.
 - **`:help COMMAND`** gives syntax and an example, such as `:help restore`.
   Use `:help keys` for shortcuts. Typing help never runs the target command.
 - **`:imports [PREFIX]`** lists copyable import statements for standard modules
