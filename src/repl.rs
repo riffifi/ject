@@ -185,6 +185,22 @@ impl ReplHelper {
                         .collect(),
                 );
             }
+            if let Some(raw) = head
+                .strip_prefix(":explain")
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+            {
+                let prefix = raw.trim_start();
+                let uppercase = prefix.to_ascii_uppercase();
+                return (
+                    before.len() - prefix.len(),
+                    diagnostic::explanation_codes()
+                        .filter_map(|code| {
+                            let suffix = code.strip_prefix(&uppercase)?;
+                            Some(format!("{prefix}{suffix}"))
+                        })
+                        .collect(),
+                );
+            }
             if let Some(raw) = head.strip_prefix(":imports ") {
                 let prefix = raw.trim_start();
                 return (
@@ -2056,6 +2072,16 @@ mod tests {
             history.add(injected).unwrap();
             assert!(recall_cell(&history, "1").is_err());
         }
+    }
+
+    #[test]
+    fn explain_completion_uses_the_diagnostic_catalog() {
+        let helper = ReplHelper::default();
+        assert_eq!(
+            helper.candidates(":explain e31", false),
+            (9, vec!["e3101".into()])
+        );
+        assert!(helper.candidates(":explain X", false).1.is_empty());
     }
 
     #[test]
