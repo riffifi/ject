@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.0.5
+
+- Use `:help COMMAND` for REPL command examples and `:help keys` for keyboard
+  shortcuts. Tab completes help topics.
+- Undefined-name diagnostics prioritize case-only corrections and closer
+  spellings.
 - Concurrent locked installs reuse a Git checkout published by another process
   and clean up their temporary directories.
 - Bundled JNUM preserves finite `linspace` samples across large ranges and
