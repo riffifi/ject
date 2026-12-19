@@ -1335,48 +1335,63 @@ fn materialize_git_dependency(
         fs::remove_dir_all(&temporary)
             .map_err(|error| format!("failed to clear {}: {error}", temporary.display()))?;
     }
-    let clone = Command::new("git")
-        .arg("clone")
-        .arg("--quiet")
-        .arg("--no-checkout")
-        .arg(&dependency.url)
-        .arg(&temporary)
-        .status()
-        .map_err(|error| format!("failed to start git: {error}"))?;
-    if !clone.success() {
-        let _ = fs::remove_dir_all(&temporary);
-        return Err(format!("failed to clone git dependency '{name}'"));
+    let result = (|| {
+        let clone = Command::new("git")
+            .arg("clone")
+            .arg("--quiet")
+            .arg("--no-checkout")
+            .arg(&dependency.url)
+            .arg(&temporary)
+            .status()
+            .map_err(|error| format!("failed to start git: {error}"))?;
+        if !clone.success() {
+            return Err(format!("failed to clone git dependency '{name}'"));
+        }
+        let checkout = Command::new("git")
+            .args(["-c", "core.autocrlf=false"])
+            .arg("-C")
+            .arg(&temporary)
+            .arg("checkout")
+            .arg("--quiet")
+            .arg("--detach")
+            .arg(&dependency.revision)
+            .status()
+            .map_err(|error| format!("failed to start git: {error}"))?;
+        if !checkout.success() {
+            return Err(format!(
+                "git dependency '{name}' does not contain revision {}",
+                dependency.revision
+            ));
+        }
+        fs::remove_dir_all(temporary.join(".git"))
+            .map_err(|error| format!("failed to finalize git dependency '{name}': {error}"))?;
+        let content_checksum = package_checksum_root(&temporary)?;
+        fs::write(
+            temporary.join(".ject-git-source"),
+            format!(
+                "{}\n{}\n{}\n",
+                dependency.url, dependency.revision, content_checksum
+            ),
+        )
+        .map_err(|error| format!("failed to write git metadata: {error}"))?;
+        match fs::rename(&temporary, destination) {
+            Ok(()) => Ok(()),
+            // A competing install may have published the same immutable revision.
+            // The caller validates the winning package and its source metadata.
+            Err(_) if destination.join(MANIFEST_FILE).is_file() => Ok(()),
+            Err(error) => Err(format!(
+                "failed to install {}: {error}",
+                destination.display()
+            )),
+        }
+    })();
+    match fs::remove_dir_all(&temporary) {
+        Ok(()) => result,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => result,
+        Err(error) => {
+            result.and_then(|()| Err(format!("failed to remove {}: {error}", temporary.display())))
+        }
     }
-    let checkout = Command::new("git")
-        .args(["-c", "core.autocrlf=false"])
-        .arg("-C")
-        .arg(&temporary)
-        .arg("checkout")
-        .arg("--quiet")
-        .arg("--detach")
-        .arg(&dependency.revision)
-        .status()
-        .map_err(|error| format!("failed to start git: {error}"))?;
-    if !checkout.success() {
-        let _ = fs::remove_dir_all(&temporary);
-        return Err(format!(
-            "git dependency '{name}' does not contain revision {}",
-            dependency.revision
-        ));
-    }
-    fs::remove_dir_all(temporary.join(".git"))
-        .map_err(|error| format!("failed to finalize git dependency '{name}': {error}"))?;
-    let content_checksum = package_checksum_root(&temporary)?;
-    fs::write(
-        temporary.join(".ject-git-source"),
-        format!(
-            "{}\n{}\n{}\n",
-            dependency.url, dependency.revision, content_checksum
-        ),
-    )
-    .map_err(|error| format!("failed to write git metadata: {error}"))?;
-    fs::rename(&temporary, destination)
-        .map_err(|error| format!("failed to install {}: {error}", destination.display()))
 }
 
 fn download_registry_package(
