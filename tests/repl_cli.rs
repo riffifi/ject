@@ -546,3 +546,9 @@ fn typo_suggestions_appear_after_the_source_excerpt() {
     assert!(heading < source && source < help, "{err}");
     assert!(err[source..help].contains("| ^^^^"), "{err}");
 }
+
+#[test]
+fn typo_suggestions_prefer_case_only_corrections_to_partial_builtin_names() {
+    let (_, err) = repl("let fileName = 1\nFilename\nexit\n");
+    assert!(err.contains("= help: did you mean `fileName`?"), "{err}");
+}
