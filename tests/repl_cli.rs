@@ -47,6 +47,27 @@ fn repl_in(source: &str, cwd: &std::path::Path) -> (String, String) {
 }
 
 #[test]
+fn targeted_help_explains_commands_without_dispatching_them() {
+    let (out, err) = repl(concat!(
+        "let keep = 42\n",
+        ":help\n",
+        ":help :restore\n",
+        ":help reset\n",
+        ":help keys\n",
+        ":help nonsuch\n",
+        "keep\n"
+    ));
+    assert!(err.contains("Unknown help topic"), "{err}");
+    assert!(out.contains("Type :help COMMAND for examples"), "{out}");
+    assert!(out.contains("Usage: :restore PATH"), "{out}");
+    assert!(out.contains("may repeat side effects"), "{out}");
+    assert!(out.contains("Usage: :reset"), "{out}");
+    assert!(!out.contains("Session reset."), "{out}");
+    assert!(out.contains("Ctrl+O / Alt+Enter add a line"), "{out}");
+    assert!(output_lines(&out).any(|line| line == "42"), "{out}");
+}
+
+#[test]
 fn multiline_is_parser_driven_and_definitions_are_persistent() {
     let (out, err) = repl("fn inc(x)\n\n# blank lines are legal\nreturn x+1\nend\ninc(41)\n1 +\n2\n(\n40+2\n)\n:type inc\nexit\n");
     assert!(err.is_empty(), "{err}");
@@ -502,12 +523,14 @@ fn load_reports_checker_errors_at_the_source_path() {
 fn explain_describes_codes_without_changing_live_bindings() {
     let (out, err) = repl(concat!(
         "let total = 42\n",
+        ":help explain\n",
         ":explain e2001\n",
         ":explain W2001\n",
         ":explain NOT_A_CODE\n",
         "total\n",
         "exit\n",
     ));
+    assert!(out.contains("Usage: :explain CODE"), "{out}");
     assert!(
         out.contains("E2001: The checker rejected the source"),
         "{out}"
