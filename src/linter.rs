@@ -537,43 +537,47 @@ impl Linter {
     }
 
     fn find_similar_variables(&self, name: &str) -> Vec<String> {
-        let mut suggestions = Vec::new();
         let name_lower = name.to_lowercase();
-
-        // Check all scopes for similar variable names
-        for scope in &self.scopes {
-            for var_name in scope.keys() {
-                let var_lower = var_name.to_lowercase();
-                // Simple similarity check - same length and similar characters
-                if var_lower.chars().count() == name_lower.chars().count() {
-                    let mut diff = 0;
-                    for (c1, c2) in name_lower.chars().zip(var_lower.chars()) {
-                        if c1 != c2 {
-                            diff += 1;
-                        }
+        let name_len = name_lower.chars().count();
+        let candidates = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.keys())
+            .chain(&self.functions);
+        let mut suggestions: Vec<_> = candidates
+            .filter_map(|candidate| {
+                let lower = candidate.to_lowercase();
+                let score = if lower == name_lower {
+                    0
+                } else if lower.chars().count() == name_len {
+                    let distance = name_lower
+                        .chars()
+                        .zip(lower.chars())
+                        .filter(|(left, right)| left != right)
+                        .count();
+                    if distance > 2 {
+                        return None;
                     }
-                    // If only 1-2 characters differ, suggest it
-                    if diff <= 2 && diff > 0 {
-                        suggestions.push(var_name.clone());
-                    }
-                } else if var_lower.contains(&name_lower) || name_lower.contains(&var_lower) {
-                    // Partial match
-                    suggestions.push(var_name.clone());
-                }
-            }
-        }
-
-        // Also check function names
-        for func_name in &self.functions {
-            let func_lower = func_name.to_lowercase();
-            if func_lower == name_lower {
-                suggestions.push(func_name.clone());
-            }
-        }
-
-        suggestions.sort();
+                    distance
+                } else if lower.contains(&name_lower) || name_lower.contains(&lower) {
+                    3
+                } else {
+                    return None;
+                };
+                Some((score, candidate))
+            })
+            .collect();
+        suggestions.sort_unstable();
         suggestions.dedup();
+
+        // A case-only correction is more useful than any partial match.
+        let case_match = suggestions.first().is_some_and(|(score, _)| *score == 0);
         suggestions
+            .into_iter()
+            .take_while(|(score, _)| !case_match || *score == 0)
+            .take(3)
+            .map(|(_, candidate)| candidate.clone())
+            .collect()
     }
 
     fn analyze_statement(&mut self, stmt: &Stmt) {
