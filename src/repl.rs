@@ -185,6 +185,22 @@ impl ReplHelper {
                         .collect(),
                 );
             }
+            if let Some(raw) = head
+                .strip_prefix(":explain")
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+            {
+                let prefix = raw.trim_start();
+                let uppercase = prefix.to_ascii_uppercase();
+                return (
+                    before.len() - prefix.len(),
+                    diagnostic::explanation_codes()
+                        .filter_map(|code| {
+                            let suffix = code.strip_prefix(&uppercase)?;
+                            Some(format!("{prefix}{suffix}"))
+                        })
+                        .collect(),
+                );
+            }
             if let Some(raw) = head.strip_prefix(":imports ") {
                 let prefix = raw.trim_start();
                 return (
@@ -643,18 +659,32 @@ impl Hinter for ReplHelper {
             return None;
         }
         let (start, candidates) = self.candidates(line, false);
-        match candidates.as_slice() {
-            [candidate] if start < pos => candidate
-                .strip_prefix(&line[start..])
-                .filter(|suffix| !suffix.is_empty())
-                .map(str::to_owned),
-            _ => None,
-        }
+        let prefix = line.get(start..pos).filter(|prefix| !prefix.is_empty())?;
+        let first = candidates.first()?.strip_prefix(prefix)?;
+        let shared = candidates
+            .iter()
+            .skip(1)
+            .try_fold(first, |shared, candidate| {
+                let suffix = candidate.strip_prefix(prefix)?;
+                let bytes = shared
+                    .chars()
+                    .zip(suffix.chars())
+                    .take_while(|(left, right)| left == right)
+                    .map(|(ch, _)| ch.len_utf8())
+                    .sum::<usize>();
+                Some(&shared[..bytes])
+            })?;
+        (!shared.is_empty()).then(|| shared.to_owned())
     }
 }
 impl Highlighter for ReplHelper {
     fn highlight<'h>(&self, line: &'h str, _pos: usize) -> Cow<'h, str> {
         if self.color && line.len() <= 4096 {
+            if self.pending.is_empty() {
+                if let Some(command) = color_command(line) {
+                    return Cow::Owned(command);
+                }
+            }
             return Cow::Owned(color_source(line));
         }
         Cow::Borrowed(line)
@@ -672,8 +702,37 @@ impl Highlighter for ReplHelper {
         }
     }
 }
+fn color_command(line: &str) -> Option<String> {
+    let command = line.trim_start();
+    if !command.starts_with(':') {
+        return None;
+    }
+    let start = line.len() - command.len();
+    let end = start + command.find(char::is_whitespace).unwrap_or(command.len());
+    Some(format!(
+        "{}\x1b[36m{}\x1b[0m{}",
+        &line[..start],
+        &line[start..end],
+        &line[end..]
+    ))
+}
+
 fn color_source(line: &str) -> String {
     use crate::lexer::Token::*;
+
+    fn write_gap(output: &mut std::string::String, gap: &str) {
+        // The lexer skips complete comments and the whitespace around them.
+        if let Some(start) = gap.find('#') {
+            output.push_str(&gap[..start]);
+            output.push_str("\x1b[2m");
+            output.push_str(gap[start..].trim_end());
+            output.push_str("\x1b[0m");
+            output.push_str(&gap[gap.trim_end().len()..]);
+        } else {
+            output.push_str(gap);
+        }
+    }
+
     let offsets: Vec<_> = line
         .char_indices()
         .map(|(byte, _)| byte)
@@ -702,7 +761,7 @@ fn color_source(line: &str) -> String {
             UnterminatedComment => "\x1b[2m",
             _ => "",
         };
-        output.push_str(&line[previous..start]);
+        write_gap(&mut output, &line[previous..start]);
         output.push_str(color);
         output.push_str(&line[start..end]);
         if !color.is_empty() {
@@ -710,7 +769,7 @@ fn color_source(line: &str) -> String {
         }
         previous = end;
     }
-    output.push_str(&line[previous..]);
+    write_gap(&mut output, &line[previous..]);
     output
 }
 
@@ -1429,7 +1488,11 @@ fn inspect_path(display: &str, value: &Value, path: &[InspectPart], action: &str
     let Some((part, rest)) = path.split_first() else {
         match action {
             ":members" => list_members(display, value),
-            ":inspect" => println!("{display}: {} = {}", value.type_name(), preview(value)),
+            ":inspect" => println!(
+                "{display}: {} = {}",
+                value.type_name(),
+                terminal_preview(value)
+            ),
             _ => println!("{display}: {}", value.type_name()),
         }
         return true;
@@ -1766,7 +1829,13 @@ fn evaluate(
     let mut completed = 0;
     let mut outcome = EvalOutcome::Complete;
     match interpreter.interpret_repl_record(&statements, &mut completed) {
-        Ok(Some(result)) => println!("{}", preview(&result)),
+        Ok(Some(result)) => {
+            if std::io::stdout().is_terminal() {
+                println!("{} = {}", result.type_name(), terminal_preview(&result));
+            } else {
+                println!("{}", preview(&result));
+            }
+        }
         Ok(_) => {}
         Err(error) => {
             outcome = EvalOutcome::RuntimeError;
@@ -1797,9 +1866,25 @@ fn evaluate(
     outcome
 }
 
+fn terminal_preview(value: &Value) -> String {
+    let terminal = std::io::stdout().is_terminal();
+    let plain = render_preview(value, terminal);
+    if terminal && env::var_os("NO_COLOR").is_none() {
+        color_source(&plain)
+    } else {
+        plain
+    }
+}
+
 /// Bounded, stable terminal output. Depth and item budgets also cover cycles in
 /// mutable arrays and dictionaries without changing the values themselves.
 fn preview(value: &Value) -> String {
+    render_preview(value, false)
+}
+
+fn render_preview(value: &Value, multiline: bool) -> String {
+    use unicode_width::UnicodeWidthStr;
+
     fn quote(mut value: &str) -> String {
         if let Some((end, _)) = value.char_indices().nth(160) {
             value = &value[..end];
@@ -1812,6 +1897,7 @@ fn preview(value: &Value) -> String {
         count: usize,
         values: impl Iterator<Item = T>,
         budget: &mut usize,
+        multiline: bool,
         mut render: impl FnMut(T, &mut usize) -> String,
     ) -> String
     where
@@ -1828,27 +1914,35 @@ fn preview(value: &Value) -> String {
         if count > result.len() {
             result.push(format!("… +{}", count - result.len()));
         }
-        result.join(", ")
+        let compact = result.join(", ");
+        if multiline && (compact.contains('\n') || compact.width() > 68) {
+            format!("\n  {}\n", result.join(",\n").replace('\n', "\n  "))
+        } else {
+            compact
+        }
     }
 
-    fn show(value: &Value, depth: usize, budget: &mut usize) -> String {
+    fn show(value: &Value, depth: usize, budget: &mut usize, multiline: bool) -> String {
         if depth == 0 || *budget == 0 {
             return "…".into();
         }
         *budget -= 1;
-        let next = |v, b: &mut usize| show(v, depth - 1, b);
+        let next = |v, b: &mut usize| show(v, depth - 1, b, multiline);
         match value {
             Value::String(s) => quote(s),
             Value::Array(values) => {
                 let v = values.borrow();
-                format!("[{}]", items(v.len(), v.iter(), budget, next))
+                format!("[{}]", items(v.len(), v.iter(), budget, multiline, next))
             }
-            Value::UniqueArray(v) => format!("{{|{}|}}", items(v.len(), v.iter(), budget, next)),
+            Value::UniqueArray(v) => format!(
+                "{{|{}|}}",
+                items(v.len(), v.iter(), budget, multiline, next)
+            ),
             Value::Dictionary(values) => {
                 let v = values.borrow();
                 let mut keys: Vec<_> = v.keys().collect();
                 keys.sort_unstable();
-                let body = items(keys.len(), keys.into_iter(), budget, |key, b| {
+                let body = items(keys.len(), keys.into_iter(), budget, multiline, |key, b| {
                     format!("{}: {}", quote(key), next(&v[key], b))
                 });
                 format!("{{{body}}}")
@@ -1858,7 +1952,7 @@ fn preview(value: &Value) -> String {
                 names.sort_unstable();
                 format!(
                     "collection{{{}}}",
-                    items(v.len(), names.into_iter(), budget, |s, b| {
+                    items(v.len(), names.into_iter(), budget, multiline, |s, b| {
                         *b -= 1;
                         quote(s)
                     })
@@ -1870,7 +1964,7 @@ fn preview(value: &Value) -> String {
             } => {
                 let mut keys: Vec<_> = fields.keys().collect();
                 keys.sort_unstable();
-                let body = items(keys.len(), keys.into_iter(), budget, |key, b| {
+                let body = items(keys.len(), keys.into_iter(), budget, multiline, |key, b| {
                     format!("{key}: {}", next(&fields[key], b))
                 });
                 format!("{struct_name} {{{body}}}")
@@ -1880,7 +1974,7 @@ fn preview(value: &Value) -> String {
                 names.sort_unstable();
                 format!(
                     "module {{{}}}",
-                    items(v.len(), names.into_iter(), budget, |s, b| {
+                    items(v.len(), names.into_iter(), budget, multiline, |s, b| {
                         *b -= 1;
                         s.to_owned()
                     })
@@ -1892,7 +1986,7 @@ fn preview(value: &Value) -> String {
         }
     }
 
-    show(value, 5, &mut 80)
+    show(value, 5, &mut 80, multiline)
 }
 
 #[cfg(test)]
@@ -1997,11 +2091,31 @@ mod tests {
     }
 
     #[test]
+    fn explain_completion_uses_the_diagnostic_catalog() {
+        let helper = ReplHelper::default();
+        assert_eq!(
+            helper.candidates(":explain e31", false),
+            (9, vec!["e3101".into()])
+        );
+        assert!(helper.candidates(":explain X", false).1.is_empty());
+    }
+
+    #[test]
+    fn colors_command_names_without_treating_paths_as_source() {
+        let input = "  :load \"東京 #1.ject\"";
+        assert_eq!(
+            color_command(input).as_deref(),
+            Some("  \x1b[36m:load\x1b[0m \"東京 #1.ject\"")
+        );
+        assert!(color_command("let path = \":load\"").is_none());
+    }
+
+    #[test]
     fn colors_keep_unicode_source_and_comment_bytes_unchanged() {
         let code = "let café = \"🫖\" # trailing 41";
         assert_eq!(
             color_source(code),
-            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m # trailing 41"
+            "\x1b[36mlet\x1b[0m café = \x1b[32m\"🫖\"\x1b[0m \x1b[2m# trailing 41\x1b[0m"
         );
     }
 
@@ -2010,6 +2124,7 @@ mod tests {
         for source in [
             r#"import {PI, sin} from "math""#,
             "#* unfinished",
+            "#* complete 🫖 *# 42 # trailing",
             "fn naïve(🫖)\nend",
             r#"let a = "escaped \" quote\n""#,
             "point.x + [1, 2][0]",
@@ -2030,6 +2145,15 @@ mod tests {
                 assert_eq!(visible, prefix);
             }
         }
+    }
+
+    #[test]
+    fn wide_terminal_previews_wrap_at_collection_boundaries() {
+        let value = Value::array(vec![Value::String("東京".repeat(10)); 2]);
+        let wrapped = render_preview(&value, true);
+        assert_eq!(wrapped.lines().count(), 4);
+        assert!(wrapped.lines().nth(1).unwrap().starts_with("  \"東京"));
+        assert_eq!(preview(&value).lines().count(), 1);
     }
 
     #[test]

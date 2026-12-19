@@ -55,8 +55,14 @@ class Session:
         # Unlike a repaint, a fresh readline enables bracketed paste again.
         self.expect(rb"\x1b\[\?2004h\r\x1b\[K>> ")
 
-    def result(self, number):
-        self.expect(rb"\r\n" + str(number).encode() + rb"\r\n")
+    def result(self, number, preview=False):
+        digits = str(number).encode()
+        colored = rb"\x1b\[33m" + digits + rb"\x1b\[0m"
+        if preview:
+            value = rb"integer = " + (digits if "NO_COLOR" in os.environ else colored)
+        else:
+            value = rb"(?:[a-zA-Z_ ]+ = )?(?:" + digits + rb"|" + colored + rb")"
+        self.expect(rb"\r\n" + value + rb"\r\n")
         self.prompt()
 
     def finish(self):
@@ -178,6 +184,9 @@ def main(executable):
             repl.send(":help :ke\t\r")
             repl.expect(rb"Ctrl\+D: exit at an empty prompt")
             repl.fresh_prompt()
+            repl.send(":explain e31\t\r")
+            repl.expect(rb"E3101: The module or export could not be resolved")
+            repl.fresh_prompt()
             repl.send(":impo\t ans\t\r")
             repl.expect(rb'  import "answer"\r\n')
             repl.prompt()
@@ -200,6 +209,18 @@ def main(executable):
             repl.result(42)
             repl.send("réc\x1b[C + 1\r")
             repl.result(42)
+            # Inline prediction inserts the shared Unicode prefix, without choosing a name.
+            repl.send("let prédïction_sum = 42\r")
+            repl.fresh_prompt()
+            repl.send("let prédïction_total = 0\r")
+            repl.fresh_prompt()
+            repl.send("pré\x1b[Csum\r")
+            repl.result(42, preview=True)
+            wide = "東京" * 10
+            repl.send(f'["{wide}", "{wide}"]\r')
+            repl.expect(rb'\r\narray = \[\r\n  (?:\x1b\[32m)?"')
+            repl.expect(rb"\r\n\]\r\n")
+            repl.fresh_prompt()
             # Complete a Unicode name in the middle without duplicating its tail.
             repl.send("récal + 1" + "\x1b[D" * len("al + 1") + "\t\r")
             repl.result(42)
@@ -213,7 +234,7 @@ def main(executable):
             repl.send("m.gcd(84, 42)\r")
             repl.result(42)
             repl.send(":inspect m.gc\t\r")
-            repl.expect(rb"m.gcd: function = fn")
+            repl.expect(rb"m.gcd: function = (?:\x1b\[36m)?fn")
             repl.prompt()
             repl.send('import {value} from "ans\t\r')
             repl.prompt()
@@ -222,7 +243,7 @@ def main(executable):
             repl.send('let records = [{nested: {answer: 42}}]\r')
             repl.prompt()
             repl.send(":inspect records[0].nested.an\t\r")
-            repl.expect(rb"records\[0\]\.nested\.answer: integer = 42\r\n")
+            repl.expect(rb"records\[0\]\.nested\.answer: integer = (?:\x1b\[33m)?42(?:\x1b\[0m)?\r\n")
             repl.prompt()
             repl.send(":members records[0].nested\r")
             repl.expect(rb'"answer": integer')
@@ -252,7 +273,7 @@ def main(executable):
             repl.expect(rb"\^C")
             repl.prompt()
             repl.send(":inspect récital\r")
-            repl.expect("récital: integer = 41".encode())
+            repl.expect("récital: integer = ".encode() + rb"(?:\x1b\[33m)?41")
             repl.prompt()
             repl.send("6 * 7\r")
             repl.result(42)
