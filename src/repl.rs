@@ -57,6 +57,9 @@ Requires an interactive terminal. Enter submits the edited cell; Ctrl+C discards
     help(":explain", "CODE", "Explain a diagnostic code and show how to fix it",
         "Example: :explain E3101
 Use a code printed in a diagnostic heading. From the shell, run ject --explain CODE."),
+    help(":fix", "", "Open the last proposed correction for review",
+        "Example: :fix
+Press Enter to run the corrected draft or Ctrl+C to cancel."),
     help(":help", "[COMMAND]", "List commands or show targeted help",
         "Example: :help load
 Type :help keys for keyboard shortcuts. Tab completes help topics."),
@@ -1121,6 +1124,7 @@ pub(crate) fn run(edit_cells: bool) {
     let mut buffer = String::new();
     let mut recall: Option<(String, usize)> = None;
     let mut rejected: Option<(String, usize)> = None;
+    let mut corrected: Option<(String, usize)> = None;
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
     loop {
@@ -1180,6 +1184,13 @@ pub(crate) fn run(edit_cells: bool) {
                                 }
                                 interrupt.store(false, Ordering::Relaxed);
                             }
+                            (":fix", "") if !terminal => {
+                                eprintln!(":fix needs an interactive terminal.");
+                            }
+                            (":fix", "") => match &corrected {
+                                Some(draft) => recall = Some(draft.clone()),
+                                None => eprintln!("No applicable correction is available."),
+                            },
                             (":edit", _) if !terminal => {
                                 eprintln!(":edit needs an interactive terminal.");
                             }
@@ -1212,6 +1223,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 journal = None;
                                 session_started = false;
                                 rejected = None;
+                                corrected = None;
                                 println!("Session reset.");
                             }
                             (":stop", "") => match journal.take() {
@@ -1291,14 +1303,24 @@ pub(crate) fn run(edit_cells: bool) {
                             &output,
                         );
                         interrupt.store(false, Ordering::Relaxed);
-                        if let EvalOutcome::LintError(cursor) = outcome {
+                        corrected = None;
+                        if let EvalOutcome::LintError { cursor, edit } = &outcome {
                             if terminal {
-                                rejected = rejected_draft(&buffer, cursor);
+                                rejected = rejected_draft(&buffer, *cursor);
+                                if rejected.is_some() {
+                                    corrected = edit
+                                        .as_ref()
+                                        .and_then(|edit| corrected_draft(&buffer, edit));
+                                    if corrected.is_some() {
+                                        eprintln!("Use :fix to review the suggested correction.");
+                                    }
+                                }
                             }
                         }
                         finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
                     }
                     Err(error) => {
+                        corrected = None;
                         let diag =
                             diagnostic::parse_diagnostic(&error.message, error.line, error.column);
                         renderer.render(&diag, None, Some(&buffer));
@@ -1394,6 +1416,20 @@ fn rejected_draft(source: &str, cursor: usize) -> Option<(String, usize)> {
     }
     eprintln!("Use :edit failed to reopen this cell at the error.");
     Some((source.to_owned(), cursor))
+}
+
+fn corrected_draft(source: &str, edit: &diagnostic::DiagnosticEdit) -> Option<(String, usize)> {
+    let start = source_cursor(source, Some(edit.span.line), Some(edit.span.column));
+    let end = start.checked_add(edit.original.len())?;
+    if source.get(start..end)? != edit.original
+        || edit.replacement.chars().any(unsafe_path_character)
+        || source.len() - edit.original.len() + edit.replacement.len() > MAX_CELL_BYTES
+    {
+        return None;
+    }
+    let mut draft = source.to_owned();
+    draft.replace_range(start..end, &edit.replacement);
+    Some((draft, start + edit.replacement.len()))
 }
 
 fn source_cursor(source: &str, line: Option<usize>, column: Option<usize>) -> usize {
@@ -1963,7 +1999,7 @@ fn load_cell(
     );
     match outcome {
         EvalOutcome::Complete => println!("Loaded {path:?}."),
-        EvalOutcome::LintError(_) => eprintln!("Cannot load {path:?}: nothing ran."),
+        EvalOutcome::LintError { .. } => eprintln!("Cannot load {path:?}: nothing ran."),
         EvalOutcome::RuntimeError => {
             eprintln!("Stopped loading {path:?}; earlier effects were not undone.")
         }
@@ -2045,7 +2081,10 @@ fn restore_session(
 #[derive(PartialEq, Eq)]
 enum EvalOutcome {
     Complete,
-    LintError(usize),
+    LintError {
+        cursor: usize,
+        edit: Option<diagnostic::DiagnosticEdit>,
+    },
     RuntimeError,
 }
 
@@ -2073,7 +2112,7 @@ fn finish_evaluation(
                 eprintln!("Recording stopped after a runtime error. The journal preserves earlier completed cells only.");
             }
         }
-        EvalOutcome::LintError(_) => {}
+        EvalOutcome::LintError { .. } => {}
     }
 }
 
@@ -2094,13 +2133,22 @@ fn evaluate(
         output.renderer.render(diag, filename, Some(source));
     }
     if has_errors {
-        let cursor = diagnostics
-            .iter()
-            .find(|diagnostic| matches!(diagnostic.level, diagnostic::DiagnosticLevel::Error))
-            .map_or(source.len(), |diagnostic| {
-                source_cursor(source, diagnostic.line, diagnostic.column)
-            });
-        return EvalOutcome::LintError(cursor);
+        let mut errors = diagnostics
+            .into_iter()
+            .filter(|diagnostic| matches!(diagnostic.level, diagnostic::DiagnosticLevel::Error));
+        let Some(first) = errors.next() else {
+            return EvalOutcome::LintError {
+                cursor: source.len(),
+                edit: None,
+            };
+        };
+        let cursor = source_cursor(source, first.line, first.column);
+        let edit = if errors.next().is_none() {
+            first.edit
+        } else {
+            None
+        };
+        return EvalOutcome::LintError { cursor, edit };
     }
     let mut completed = 0;
     let mut outcome = EvalOutcome::Complete;

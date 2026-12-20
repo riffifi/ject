@@ -50,6 +50,9 @@ until it returns.
   evaluating anything (up to 200 lines or 8,192 source characters).
   **`:edit failed`** reopens the latest syntax or checker error at the reported location.
   Edit the source and press Enter to submit it again.
+  When the checker offers a unique correction with a precise source location,
+  **`:fix`** opens the corrected draft for review. Press Enter to submit it or
+  Ctrl+C to cancel.
   **`:edit NUMBER`** loads one into the terminal prompt as editable
   text without running it. Press Enter to submit or Ctrl+C to discard the
   draft. Numbers are relative to the newest entry and can change after a
