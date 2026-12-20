@@ -368,6 +368,11 @@ pub fn runtime_diagnostic(message: &str) -> Diagnostic {
             "E3007",
             Some("declare a mutable binding with `let` if this value must be reassigned"),
         )
+    } else if message.starts_with("Cannot access field '") {
+        (
+            "E3009",
+            Some("check the value before the dot. It must be a dictionary, struct, or module"),
+        )
     } else if lower.contains("jgui::run") && lower.contains("window failed") {
         (
             "E3202",
@@ -495,6 +500,15 @@ pub fn parse_lint_message(message: &str) -> Diagnostic {
 }
 
 const EXPLANATIONS: &[(&str, &str, &str)] = &[
+    (
+        "E3009",
+        "Field access requires a dictionary, struct, or module",
+        "In `value.name`, the value before the dot must support named fields.
+             For example, `let person = {name: \"Ada\"}` allows `person.name`.
+             If `value` is an array, select an element with an index before
+             accessing a field on that element. In the REPL, use `:type value`
+             to check what the binding holds.",
+    ),
     (
         "E2001",
         "The checker rejected the source",

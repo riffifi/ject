@@ -73,6 +73,11 @@ jobs:
         run: cargo install --path . --force --locked --target-dir target
       - name: Check the installed CLI
         run: ject --version
+      - name: Smoke-test the installed REPL in a macOS terminal
+        if: runner.os == 'macOS'
+        run: |
+          python3 scripts/test-repl-pty.py "$(command -v ject)"
+          NO_COLOR=1 python3 scripts/test-repl-pty.py "$(command -v ject)"
       - name: Smoke-test a source package
         working-directory: examples/webvault
         run: |
