@@ -1,6 +1,7 @@
 """Exercise the actual Rust REPL through a Unix terminal (no Python packages)."""
 
 import errno
+import fcntl
 import os
 from pathlib import Path
 import pty
@@ -8,17 +9,21 @@ import re
 import select
 import signal
 import subprocess
+import struct
 import sys
+import termios
 import tempfile
 import time
 
 
 class Session:
-    def __init__(self, executable, root, *flags):
+    def __init__(self, executable, root, *flags, columns=None):
         self.pid, self.fd = pty.fork()
         self.pending = b""
         if self.pid == 0:
             try:
+                if columns is not None:
+                    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
                 os.chdir(root)
                 os.environ.update(TERM="xterm-256color", JECT_REPL_HISTORY="history")
                 os.execv(executable, [executable, "repl", *flags])
@@ -91,6 +96,20 @@ class Session:
                 os.waitpid(self.pid, 0)
         finally:
             os.close(self.fd)
+
+
+def preview_widths(executable):
+    field = "東京" * 7
+    source = f'["{field}", "{field}", "{field}"]'
+    for columns, wrapped in [(40, True), (80, True), (120, False)]:
+        with tempfile.TemporaryDirectory() as root, Session(executable, root, columns=columns) as repl:
+            repl.send(source + "\r")
+            repl.expect(rb"\r\narray = ")
+            preview = repl.expect(rb"\x1b\[\?2004h\r\x1b\[K>> ")
+            preview = re.sub(rb"\x1b\[[0-9;]*m", b"", preview).rstrip(b"\r\n")
+            assert (b"\r\n" in preview) == wrapped, (columns, preview)
+            assert preview.count(field.encode()) == 3, preview
+            repl.finish()
 
 
 def project_workflow(executable, project):
@@ -402,4 +421,6 @@ def main(executable):
 
 
 if __name__ == "__main__":
-    main(str(Path(sys.argv[1]).resolve(strict=True)))
+    executable = str(Path(sys.argv[1]).resolve(strict=True))
+    preview_widths(executable)
+    main(executable)
