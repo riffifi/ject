@@ -49,6 +49,7 @@ def main():
         edits, completions = collect(binary, args.samples, bindings)
         passed = report("Single-character editing", edits, 30) and passed
         passed = report("Cached binding completion", completions, 75) and passed
+    benchmark_paste(binary)
     return int(args.check and not passed)
 
 
@@ -77,6 +78,22 @@ def collect(binary, samples, bindings):
                 completions.append(completion)
         repl.finish()
     return edits, completions
+
+
+def benchmark_paste(binary):
+    size = 1024 * 1024
+    marker = "end_of_paste"
+    payload = "# " + "x" * (size - len(marker) - 2) + marker
+    with tempfile.TemporaryDirectory() as root, suite.Session(
+        binary, root, "--cell", columns=80,
+    ) as repl:
+        paste = measure(repl, "\x1b[200~" + payload + "\x1b[201~", marker.encode())
+        cancelled = measure(repl, "\x03", rb"\x1b\[\?2004h\r\x1b\[K>> ")
+        repl.send("6 * 7\r")
+        repl.result(42, preview=True)
+        repl.finish()
+    print(f"1 MiB bracketed paste: {paste:.2f} ms to repaint, "
+          f"{cancelled:.2f} ms to cancel (n=1)")
 
 
 if __name__ == "__main__":

@@ -168,5 +168,7 @@ maximum after five warm-up iterations. It measures the interval from writing a
 key to observing the expected edit in the PTY output. This excludes the
 terminal emulator's drawing time. The fixture measures basic editing and a
 cached binding completion. The driver repeats both measurements after creating 512 synthetic bindings. History uses the REPL default limit.
-Large paste, cold discovery, and Windows need separate
-measurements.
+It also measures a 1 MiB bracketed paste in cell mode through the last
+visible marker, cancels it, and verifies the next evaluation. The paste is
+intentionally discarded because it exceeds the submitted-cell limit. Cold
+discovery and Windows need separate measurements.
