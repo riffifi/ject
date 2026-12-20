@@ -32,7 +32,9 @@ class Session:
                 os._exit(127)
 
     def send(self, value):
-        os.write(self.fd, value.encode("utf-8"))
+        remaining = memoryview(value.encode("utf-8"))
+        while remaining:
+            remaining = remaining[os.write(self.fd, remaining):]
 
     def expect(self, pattern):
         deadline = time.monotonic() + 8
