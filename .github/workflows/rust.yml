@@ -81,6 +81,11 @@ jobs:
           python -m pip install --only-binary=:all: pywinpty==3.1.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/test-repl-conpty.py (Get-Command ject).Source
+      - name: Smoke-test the installed REPL in a macOS terminal
+        if: runner.os == 'macOS'
+        run: |
+          python3 scripts/test-repl-pty.py "$(command -v ject)"
+          NO_COLOR=1 python3 scripts/test-repl-pty.py "$(command -v ject)"
       - name: Smoke-test a source package
         working-directory: examples/webvault
         run: |

@@ -315,15 +315,7 @@ impl ReplHelper {
                 }
             }
         }
-        if lexer.ends_in_line_comment()
-            || tokens.iter().any(|t| {
-                matches!(
-                    t.token,
-                    crate::lexer::Token::UnterminatedString
-                        | crate::lexer::Token::UnterminatedComment
-                )
-            })
-        {
+        if in_literal_or_comment(&lexer, &tokens) {
             return (start, Vec::new());
         }
         if let Some(matches) = self.member_candidates(before, start) {
@@ -694,6 +686,18 @@ fn filesystem_candidates(argument: &str, mode: PathMode) -> Vec<(String, bool)> 
     candidates
 }
 
+fn in_literal_or_comment(lexer: &Lexer, tokens: &[crate::lexer::LocatedToken]) -> bool {
+    use crate::lexer::Token;
+
+    lexer.ends_in_line_comment()
+        || tokens.iter().any(|token| {
+            matches!(
+                token.token,
+                Token::UnterminatedString | Token::UnterminatedComment
+            )
+        })
+}
+
 fn unsafe_path_character(ch: char) -> bool {
     ch.is_control()
         || matches!(
@@ -735,6 +739,13 @@ impl Hinter for ReplHelper {
         }
         self.name_hint(line).or_else(|| {
             if !self.pending.is_empty() || line.chars().take(3).count() < 3 || line.contains('\n') {
+                return None;
+            }
+            // Name completion already suppresses suggestions here. Apply the
+            // same lexical boundary before falling back to whole-line history.
+            let mut lexer = Lexer::new(line);
+            let tokens = lexer.tokenize_with_positions();
+            if in_literal_or_comment(&lexer, &tokens) {
                 return None;
             }
             let history = context.history();
@@ -2302,6 +2313,32 @@ fn render_preview(value: &Value, width: Option<usize>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_hints_respect_string_and_comment_boundaries() {
+        let helper = ReplHelper::default();
+        let mut history = DefaultHistory::new();
+        for entry in [
+            r#"print "secret""#,
+            "42 # secret",
+            "42 #* secret *#",
+            "21 * 2",
+        ] {
+            history.add(entry).unwrap();
+        }
+        let context = Context::new(&history);
+        for prefix in [r#"print "sec"#, "42 # sec", "42 #* sec"] {
+            assert!(
+                helper.hint(prefix, prefix.len(), &context).is_none(),
+                "{prefix}"
+            );
+        }
+        assert_eq!(
+            helper.hint("21 *", 4, &context).unwrap().completion(),
+            Some(" 2")
+        );
+    }
+
     use std::{cell::RefCell, rc::Rc};
 
     #[test]
