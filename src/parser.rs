@@ -954,14 +954,19 @@ impl Parser {
         let end = self
             .current
             .checked_sub(1)
-            .and_then(|index| self.tokens.get(index))
-            .map(|(_, position)| position.clone());
+            .and_then(|index| self.tokens.get(index));
         result.map(|expression| {
             if outer {
                 if let Some(position) = start.filter(|_| self.positioned) {
                     let length = end
-                        .filter(|end| end.line == position.line)
-                        .map(|end| end.position.saturating_sub(position.position) + 1)
+                        .filter(|(_, end)| end.line == position.line)
+                        .map(|(token, end)| {
+                            let token_width = match token {
+                                Token::Identifier(name) => name.chars().count(),
+                                _ => 1,
+                            };
+                            end.position.saturating_sub(position.position) + token_width
+                        })
                         .unwrap_or(1);
                     return Expr::Located {
                         expression: Box::new(expression),
