@@ -272,6 +272,18 @@ def main(executable):
             repl.fresh_prompt()
             repl.send("\x1b[C" * len("fixed_nam") + "e\r")
             repl.result(43, preview=True)
+            repl.send("fixed_nam + 1\r")
+            repl.expect(rb"Use :fix to review the suggested correction.")
+            repl.fresh_prompt()
+            repl.send(":fix\r")
+            repl.fresh_prompt()
+            repl.send("\x03")
+            cancelled = repl.expect(rb"\x1b\[\?2004h\r\x1b\[K>> ")
+            assert b"integer = " not in cancelled, cancelled
+            repl.send(":fix\r")
+            repl.fresh_prompt()
+            repl.send("\r")
+            repl.result(43, preview=True)
             wide = "東京" * 10
             repl.send(f'["{wide}", "{wide}"]\r')
             repl.expect(rb'\r\narray = (?:\x1b\[2m)?\[(?:\x1b\[0m)?\r\n  (?:\x1b\[32m)?"')
