@@ -1022,6 +1022,11 @@ impl ConditionalEventHandler for CellEdit {
 
 type PositionedTokens = Vec<(crate::lexer::Token, crate::lexer::SourcePosition)>;
 
+struct ReplOutput<'a> {
+    renderer: &'a diagnostic::DiagnosticRenderer,
+    columns: Option<usize>,
+}
+
 pub(crate) fn run(edit_cells: bool) {
     let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let cell_mode = edit_cells && terminal;
@@ -1117,6 +1122,13 @@ pub(crate) fn run(edit_cells: bool) {
         };
         match input {
             Ok(line) => {
+                let output = ReplOutput {
+                    renderer: &renderer,
+                    columns: editor
+                        .dimensions()
+                        .map(|(width, _)| width)
+                        .filter(|&width| width > 0),
+                };
                 if buffer.is_empty() {
                     let trimmed = line.trim();
                     if trimmed == "exit" || trimmed == ":quit" {
@@ -1144,7 +1156,7 @@ pub(crate) fn run(edit_cells: bool) {
                                     arg,
                                     &mut interpreter,
                                     &mut linter,
-                                    &renderer,
+                                    &output,
                                     &interrupt,
                                 ) {
                                     finish_evaluation(
@@ -1210,7 +1222,7 @@ pub(crate) fn run(edit_cells: bool) {
                                         saved,
                                         &mut interpreter,
                                         &mut linter,
-                                        &renderer,
+                                        &output,
                                         &interrupt,
                                     );
                                     interrupt.store(false, Ordering::Relaxed);
@@ -1221,6 +1233,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 trimmed,
                                 &editor.helper().expect("installed REPL helper").bindings,
                                 &interpreter,
+                                output.columns,
                             ),
                         }
                         continue;
@@ -1255,7 +1268,7 @@ pub(crate) fn run(edit_cells: bool) {
                             tokens,
                             &mut interpreter,
                             &mut linter,
-                            &renderer,
+                            &output,
                         );
                         interrupt.store(false, Ordering::Relaxed);
                         finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
@@ -1554,7 +1567,12 @@ fn show_help(topic: &str) {
     }
 }
 
-fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &Interpreter) {
+fn command(
+    line: &str,
+    bindings: &BTreeMap<String, BindingInfo>,
+    interpreter: &Interpreter,
+    columns: Option<usize>,
+) {
     let (action, path) = line
         .split_once(char::is_whitespace)
         .map_or((line, ""), |(verb, rest)| (verb, rest.trim()));
@@ -1584,7 +1602,7 @@ fn command(line: &str, bindings: &BTreeMap<String, BindingInfo>, interpreter: &I
             let mut found = false;
             interpreter.visit_repl_bindings(|candidate, value| {
                 if candidate == root {
-                    found = inspect_path(path, value, &parts, action);
+                    found = inspect_path(path, value, &parts, action, columns);
                 }
             });
             if !found {
@@ -1671,20 +1689,26 @@ fn parse_inspect_path(path: &str) -> Option<(String, Vec<InspectPart>)> {
     }
 }
 
-fn inspect_path(display: &str, value: &Value, path: &[InspectPart], action: &str) -> bool {
+fn inspect_path(
+    display: &str,
+    value: &Value,
+    path: &[InspectPart],
+    action: &str,
+    columns: Option<usize>,
+) -> bool {
     let Some((part, rest)) = path.split_first() else {
         match action {
             ":members" => list_members(display, value),
-            ":inspect" => println!(
-                "{display}: {} = {}",
-                value.type_name(),
-                terminal_preview(value)
+            ":inspect" => print_preview(
+                &format!("{display}: {} = ", value.type_name()),
+                value,
+                columns,
             ),
             _ => println!("{display}: {}", value.type_name()),
         }
         return true;
     };
-    let visit = |child: &Value| inspect_path(display, child, rest, action);
+    let visit = |child: &Value| inspect_path(display, child, rest, action, columns);
     match (part, value) {
         (InspectPart::Field(name), Value::ModuleObject(m)) => m.get(name).is_some_and(visit),
         (InspectPart::Field(name), Value::StructInstance { fields, .. }) => {
@@ -1855,7 +1879,7 @@ fn load_cell(
     argument: &str,
     interpreter: &mut Interpreter,
     linter: &mut Linter,
-    renderer: &diagnostic::DiagnosticRenderer,
+    output: &ReplOutput<'_>,
     interrupt: &AtomicBool,
 ) -> Option<(String, EvalOutcome)> {
     let SourceFile {
@@ -1863,7 +1887,7 @@ fn load_cell(
         source,
         tokens,
         statements,
-    } = parse_source_file(argument, "load", renderer)?;
+    } = parse_source_file(argument, "load", output.renderer)?;
     if interrupt.load(Ordering::Relaxed) {
         eprintln!("Load cancelled. Nothing ran.");
         return None;
@@ -1876,7 +1900,7 @@ fn load_cell(
         tokens,
         interpreter,
         linter,
-        renderer,
+        output,
     );
     match outcome {
         EvalOutcome::Complete => println!("Loaded {path:?}."),
@@ -1892,7 +1916,7 @@ fn restore_session(
     saved: SavedSession,
     interpreter: &mut Interpreter,
     linter: &mut Linter,
-    renderer: &diagnostic::DiagnosticRenderer,
+    output: &ReplOutput<'_>,
     interrupt: &AtomicBool,
 ) -> bool {
     let count = saved.cells.len();
@@ -1924,7 +1948,7 @@ fn restore_session(
                     index + 1
                 );
                 let diag = diagnostic::parse_diagnostic(&error.message, error.line, error.column);
-                renderer.render(&diag, None, Some(&source));
+                output.renderer.render(&diag, None, Some(&source));
                 return false;
             }
         }
@@ -1945,7 +1969,7 @@ fn restore_session(
             tokens,
             interpreter,
             linter,
-            renderer,
+            output,
         );
         if outcome != EvalOutcome::Complete {
             eprintln!(
@@ -2001,14 +2025,14 @@ fn evaluate(
     tokens: PositionedTokens,
     interpreter: &mut Interpreter,
     linter: &mut Linter,
-    renderer: &diagnostic::DiagnosticRenderer,
+    output: &ReplOutput<'_>,
 ) -> EvalOutcome {
     let mut candidate = linter
         .clone()
         .with_tokens_and_source(tokens, source.to_string());
     let (diagnostics, has_errors) = candidate.lint_repl(&statements);
     for diag in &diagnostics {
-        renderer.render(diag, filename, Some(source));
+        output.renderer.render(diag, filename, Some(source));
     }
     if has_errors {
         return EvalOutcome::LintError;
@@ -2018,7 +2042,11 @@ fn evaluate(
     match interpreter.interpret_repl_record(&statements, &mut completed) {
         Ok(Some(result)) => {
             if std::io::stdout().is_terminal() {
-                println!("{} = {}", result.type_name(), terminal_preview(&result));
+                print_preview(
+                    &format!("{} = ", result.type_name()),
+                    &result,
+                    output.columns,
+                );
             } else {
                 println!("{}", preview(&result));
             }
@@ -2029,7 +2057,7 @@ fn evaluate(
             if error.message == "Interrupted" {
                 println!("\n^C");
             } else {
-                super::render_runtime(renderer, &error.message, filename, source);
+                super::render_runtime(output.renderer, &error.message, filename, source);
             }
             // Keep definitions that actually ran, but never perform the execution
             // again or remember signatures declared after the error.
@@ -2065,10 +2093,10 @@ fn evaluate(
     let mut live = HashSet::new();
     interpreter.visit_repl_bindings(|name, value| {
         if binding_preview == Some(name) {
-            println!(
-                "{name}: {} = {}",
-                value.type_name(),
-                terminal_preview(value)
+            print_preview(
+                &format!("{name}: {} = ", value.type_name()),
+                value,
+                output.columns,
             );
         }
         live.insert(name.to_owned());
@@ -2078,23 +2106,26 @@ fn evaluate(
     outcome
 }
 
-fn terminal_preview(value: &Value) -> String {
+fn print_preview(label: &str, value: &Value, columns: Option<usize>) {
+    use unicode_width::UnicodeWidthStr;
+
     let terminal = std::io::stdout().is_terminal();
-    let plain = render_preview(value, terminal);
+    let width = terminal.then(|| columns.unwrap_or(80).saturating_sub(label.width()));
+    let plain = render_preview(value, width);
     if terminal && env::var_os("NO_COLOR").is_none() {
-        color_source(&plain)
+        println!("{label}{}", color_source(&plain));
     } else {
-        plain
+        println!("{label}{plain}");
     }
 }
 
-/// Bounded, stable terminal output. Depth and item budgets also cover cycles in
+/// Bounded, stable output. Depth and item budgets also cover cycles in
 /// mutable arrays and dictionaries without changing the values themselves.
 fn preview(value: &Value) -> String {
-    render_preview(value, false)
+    render_preview(value, None)
 }
 
-fn render_preview(value: &Value, multiline: bool) -> String {
+fn render_preview(value: &Value, width: Option<usize>) -> String {
     use unicode_width::UnicodeWidthStr;
 
     const MAX_ITEMS: usize = 12;
@@ -2147,7 +2178,7 @@ fn render_preview(value: &Value, multiline: bool) -> String {
         count: usize,
         values: impl Iterator<Item = T>,
         budget: &mut usize,
-        multiline: bool,
+        width: Option<usize>,
         mut render: impl FnMut(T, &mut usize) -> String,
     ) -> String
     where
@@ -2165,33 +2196,37 @@ fn render_preview(value: &Value, multiline: bool) -> String {
             result.push(format!("… +{}", count - result.len()));
         }
         let compact = result.join(", ");
-        if multiline && (compact.contains('\n') || compact.width() > 68) {
+        if !result.is_empty()
+            && width.is_some_and(|width| {
+                compact.contains('\n') || compact.width().saturating_add(2) > width
+            })
+        {
             format!("\n  {}\n", result.join(",\n").replace('\n', "\n  "))
         } else {
             compact
         }
     }
 
-    fn show(value: &Value, depth: usize, budget: &mut usize, multiline: bool) -> String {
+    fn show(value: &Value, depth: usize, budget: &mut usize, width: Option<usize>) -> String {
         if depth == 0 || *budget == 0 {
             return "…".into();
         }
         *budget -= 1;
-        let next = |v, b: &mut usize| show(v, depth - 1, b, multiline);
+        let next =
+            |v, b: &mut usize| show(v, depth - 1, b, width.map(|width| width.saturating_sub(2)));
         match value {
             Value::String(s) => quote(s),
             Value::Array(values) => {
                 let v = values.borrow();
-                format!("[{}]", items(v.len(), v.iter(), budget, multiline, next))
+                format!("[{}]", items(v.len(), v.iter(), budget, width, next))
             }
-            Value::UniqueArray(v) => format!(
-                "{{|{}|}}",
-                items(v.len(), v.iter(), budget, multiline, next)
-            ),
+            Value::UniqueArray(v) => {
+                format!("{{|{}|}}", items(v.len(), v.iter(), budget, width, next))
+            }
             Value::Dictionary(values) => {
                 let v = values.borrow();
                 let keys = first_names(v.keys());
-                let body = items(v.len(), keys.into_iter(), budget, multiline, |key, b| {
+                let body = items(v.len(), keys.into_iter(), budget, width, |key, b| {
                     format!("{}: {}", quote(key), next(&v[key], b))
                 });
                 format!("{{{body}}}")
@@ -2200,7 +2235,7 @@ fn render_preview(value: &Value, multiline: bool) -> String {
                 let names = first_names(v.iter());
                 format!(
                     "collection{{{}}}",
-                    items(v.len(), names.into_iter(), budget, multiline, |s, b| {
+                    items(v.len(), names.into_iter(), budget, width, |s, b| {
                         *b -= 1;
                         quote(s)
                     })
@@ -2211,31 +2246,29 @@ fn render_preview(value: &Value, multiline: bool) -> String {
                 fields,
             } => {
                 let keys = first_names(fields.keys());
-                let body = items(
-                    fields.len(),
-                    keys.into_iter(),
-                    budget,
-                    multiline,
-                    |key, b| format!("{key}: {}", next(&fields[key], b)),
-                );
+                let body = items(fields.len(), keys.into_iter(), budget, width, |key, b| {
+                    format!("{key}: {}", next(&fields[key], b))
+                });
                 format!("{struct_name} {{{body}}}")
             }
             Value::ModuleObject(v) => {
                 let names = first_names(v.keys());
                 format!(
                     "module {{{}}}",
-                    items(v.len(), names.into_iter(), budget, multiline, |s, b| {
+                    items(v.len(), names.into_iter(), budget, width, |s, b| {
                         *b -= 1;
                         s.to_owned()
                     })
                 )
             }
-            Value::Function { params, .. } | Value::ModuleFunction { params, .. } if multiline => {
+            Value::Function { params, .. } | Value::ModuleFunction { params, .. }
+                if width.is_some() =>
+            {
                 let body = items(
                     params.len(),
                     params.iter(),
                     budget,
-                    multiline,
+                    width,
                     |parameter, b| {
                         *b -= 1;
                         parameter_preview(parameter)
@@ -2243,24 +2276,18 @@ fn render_preview(value: &Value, multiline: bool) -> String {
                 );
                 format!("fn({body})")
             }
-            Value::Lambda { params, .. } if multiline => {
-                let body = items(params.len(), params.iter(), budget, multiline, |name, b| {
+            Value::Lambda { params, .. } if width.is_some() => {
+                let body = items(params.len(), params.iter(), budget, width, |name, b| {
                     *b -= 1;
                     short_name(name)
                 });
                 format!("lambda({body})")
             }
-            Value::StructDefinition { name, fields } if multiline => {
-                let body = items(
-                    fields.len(),
-                    fields.iter(),
-                    budget,
-                    multiline,
-                    |field, b| {
-                        *b -= 1;
-                        short_name(field)
-                    },
-                );
+            Value::StructDefinition { name, fields } if width.is_some() => {
+                let body = items(fields.len(), fields.iter(), budget, width, |field, b| {
+                    *b -= 1;
+                    short_name(field)
+                });
                 format!("struct {} {{{body}}}", short_name(name))
             }
             Value::Native(_) => format!("<{}>", value.type_name()),
@@ -2269,7 +2296,7 @@ fn render_preview(value: &Value, multiline: bool) -> String {
         }
     }
 
-    show(value, 5, &mut 80, multiline)
+    show(value, 5, &mut 80, width)
 }
 
 #[cfg(test)]
@@ -2454,7 +2481,7 @@ mod tests {
     #[test]
     fn wide_terminal_previews_wrap_at_collection_boundaries() {
         let value = Value::array(vec![Value::String("東京".repeat(10)); 2]);
-        let wrapped = render_preview(&value, true);
+        let wrapped = render_preview(&value, Some(70));
         assert_eq!(wrapped.lines().count(), 4);
         assert!(wrapped.lines().nth(1).unwrap().starts_with("  \"東京"));
         assert_eq!(preview(&value).lines().count(), 1);
