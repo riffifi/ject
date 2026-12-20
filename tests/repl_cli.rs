@@ -641,3 +641,21 @@ fn frames_can_be_revisited_until_a_successful_cell() {
     let empty = out.find("No runtime call stack is available.").unwrap();
     assert!(frame < call && call < empty, "{out}");
 }
+
+#[test]
+fn locals_show_the_innermost_failed_named_call() {
+    let (out, _) = repl(concat!(
+        "fn explode(x) return x.nope end\n",
+        "fn outer(y) return explode(y) end\n",
+        "outer(5)\n",
+        ":locals\n",
+        ":forget\n",
+        ":locals\n",
+    ));
+    assert!(out.contains("x: integer = 5"), "{out}");
+    assert!(!out.contains("y: integer"), "{out}");
+    assert!(
+        out.contains("No failed call locals are available."),
+        "{out}"
+    );
+}

@@ -60,6 +60,8 @@ Use a code printed in a diagnostic heading. From the shell, run ject --explain C
     help(":frames", "", "Show the last runtime call stack",
         "Example: :frames
 A successful cell or :forget clears the saved stack."),
+    help(":locals", "", "Show local values from the innermost failed named call",
+        "Example: :locals"),
     help(":forget", "", "Clear the saved runtime call stack",
         "Example: :forget"),
     help(":help", "[COMMAND]", "List commands or show targeted help",
@@ -1155,6 +1157,7 @@ pub(crate) fn run(edit_cells: bool) {
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
     let mut cell_sources = CellSources::default();
+    let mut last_locals: Option<Vec<String>> = None;
     let last_frames = std::cell::RefCell::new(Vec::new());
     loop {
         let helper = editor.helper_mut().expect("installed REPL helper");
@@ -1191,7 +1194,15 @@ pub(crate) fn run(edit_cells: bool) {
                             .map_or((trimmed, ""), |(verb, rest)| (verb, rest.trim()));
                         match (verb, arg) {
                             (":frames", "") => show_frames(&last_frames.borrow()),
+                            (":locals", "") => match last_locals.as_deref() {
+                                Some([]) => println!("The failed call has no locals."),
+                                Some(locals) => {
+                                    locals.iter().for_each(|local| println!("  {local}"))
+                                }
+                                None => println!("No failed call locals are available."),
+                            },
                             (":forget", "") => {
+                                last_locals = None;
                                 last_frames.borrow_mut().clear();
                                 println!("Cleared the saved runtime call stack.");
                             }
@@ -1253,6 +1264,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 session_started = false;
                                 cell_sources = CellSources::default();
                                 last_frames.borrow_mut().clear();
+                                last_locals = None;
                                 rejected = None;
                                 println!("Session reset.");
                             }
@@ -1342,8 +1354,13 @@ pub(crate) fn run(edit_cells: bool) {
                             &output,
                         );
                         interrupt.store(false, Ordering::Relaxed);
+                        let captured_locals = interpreter.take_repl_failure_locals();
                         interpreter.set_repl_cell_source(None);
+                        if outcome == EvalOutcome::RuntimeError {
+                            last_locals = captured_locals;
+                        }
                         if outcome == EvalOutcome::Complete {
+                            last_locals = None;
                             last_frames.borrow_mut().clear();
                         }
                         finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
@@ -2168,6 +2185,9 @@ fn evaluate(
         Err(error) => {
             outcome = EvalOutcome::RuntimeError;
             if error.message == "Interrupted" {
+                if filename.is_none() {
+                    output.last_frames.borrow_mut().clear();
+                }
                 println!("\n^C");
             } else {
                 let diagnostic = diagnostic::runtime_diagnostic(&error.message);

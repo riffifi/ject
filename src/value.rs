@@ -357,6 +357,14 @@ impl Environment {
         None
     }
 
+    pub(crate) fn visit_locals(&self, mut visit: impl FnMut(&str, &Value)) {
+        if let Some(scope) = self.scopes.last() {
+            for (name, binding) in scope.borrow().iter().take(64) {
+                visit(name, &binding.value);
+            }
+        }
+    }
+
     pub(crate) fn visit_visible(&self, mut visit: impl FnMut(&str, &Value)) {
         let mut seen = std::collections::HashSet::new();
         for scope in self.scopes.iter().rev() {
