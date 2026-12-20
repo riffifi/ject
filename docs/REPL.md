@@ -111,7 +111,7 @@ end
 answer()
 ```
 
-The function definition emits warning **W2001** for `spare`. The next call
+The interactive REPL shows the function preview before emitting warning **W2001** for `spare`. The next call
 still prints `42`. Remove the binding or rename it to `_spare` if you intend
 to keep it unused. Top-level bindings can be used in later submissions, so a
 top-level binding does not warn merely because it has yet to be used.
