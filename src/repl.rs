@@ -2129,8 +2129,14 @@ fn evaluate(
         .clone()
         .with_tokens_and_source(tokens, source.to_string());
     let (diagnostics, has_errors) = candidate.lint_repl(&statements);
-    for diag in &diagnostics {
-        output.renderer.render(diag, filename, Some(source));
+    let defer_warnings = !has_errors
+        && filename.is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
+    if !defer_warnings {
+        for diag in &diagnostics {
+            output.renderer.render(diag, filename, Some(source));
+        }
     }
     if has_errors {
         let mut errors = diagnostics
@@ -2214,6 +2220,11 @@ fn evaluate(
         }
         live.insert(name.to_owned());
     });
+    if defer_warnings {
+        for diag in &diagnostics {
+            output.renderer.render(diag, filename, Some(source));
+        }
+    }
     candidate.retain_repl_bindings(&live);
     *linter = candidate;
     outcome
