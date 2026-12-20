@@ -57,6 +57,13 @@ pub struct DiagnosticLabel {
     pub primary: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticEdit {
+    pub span: SourceSpan,
+    pub original: String,
+    pub replacement: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub level: DiagnosticLevel,
@@ -70,6 +77,7 @@ pub struct Diagnostic {
     pub help: Option<String>,
     pub labels: Vec<DiagnosticLabel>,
     pub notes: Vec<String>,
+    pub edit: Option<DiagnosticEdit>,
 }
 
 impl Diagnostic {
@@ -85,6 +93,7 @@ impl Diagnostic {
             help: None,
             labels: vec![],
             notes: vec![],
+            edit: None,
         }
     }
     pub fn error(message: String) -> Self {
