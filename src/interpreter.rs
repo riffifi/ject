@@ -153,6 +153,7 @@ pub struct Interpreter {
     current_package: Option<String>,
     compiled_program: Option<crate::module_artifact::Program>,
     compiled_scope: Option<String>,
+    failed_repl_locals: Option<Vec<String>>,
     compiled_native_checksums: HashMap<String, String>,
     // Checked periodically inside loop bodies. A host (e.g. the REPL) can share this
     // with a Ctrl+C handler to interrupt a runaway script -- e.g. an infinite `while
@@ -200,6 +201,7 @@ impl Interpreter {
             current_package: None,
             compiled_program: None,
             compiled_scope: None,
+            failed_repl_locals: None,
             compiled_native_checksums: HashMap::new(),
             interrupt_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -260,6 +262,47 @@ impl Interpreter {
 
     pub fn set_repl_cell_source(&mut self, source: Option<String>) {
         self.module_dir_stack[0].1 = source;
+        self.failed_repl_locals = None;
+    }
+
+    pub fn take_repl_failure_locals(&mut self) -> Option<Vec<String>> {
+        self.failed_repl_locals.take()
+    }
+
+    fn capture_repl_failure_locals(&mut self) {
+        if self.module_dir_stack[0].1.is_none() || self.failed_repl_locals.is_some() {
+            return;
+        }
+        let mut locals = Vec::new();
+        self.environment.visit_locals(|name, value| {
+            let kind: String = value
+                .type_name()
+                .chars()
+                .take(64)
+                .flat_map(char::escape_debug)
+                .collect();
+            let preview = match value {
+                Value::String(text) => {
+                    let end = text
+                        .char_indices()
+                        .nth(80)
+                        .map_or(text.len(), |(offset, _)| offset);
+                    format!(
+                        "{:?}{}",
+                        &text[..end],
+                        if end < text.len() { "…" } else { "" }
+                    )
+                }
+                Value::Integer(_) | Value::Float(_) | Value::Bool(_) | Value::Nil => {
+                    value.to_string()
+                }
+                _ => "…".into(),
+            };
+            let name: String = name.chars().take(80).flat_map(char::escape_debug).collect();
+            locals.push(format!("{name}: {kind} = {preview}"));
+        });
+        locals.sort_unstable();
+        self.failed_repl_locals = Some(locals);
     }
 
     fn callable_source(&self) -> Option<String> {
@@ -763,6 +806,7 @@ impl Interpreter {
                     Ok(other) => Ok(other),
                     Err(e) => {
                         // Runtime error from function call - convert to throw
+                        self.failed_repl_locals = None;
                         self.environment.push_scope();
                         if let Some(var_name) = catch_var {
                             self.environment
@@ -2539,6 +2583,12 @@ impl Interpreter {
                 ControlFlow::None => Ok(Value::Nil),
             }
         });
+        if result
+            .as_ref()
+            .is_err_and(|error| error.message != "Interrupted")
+        {
+            self.capture_repl_failure_locals();
+        }
         self.environment.pop_scope();
         self.environment = saved_env;
         result.map_err(|error| error.with_source(source.as_deref()).with_frame(name))
