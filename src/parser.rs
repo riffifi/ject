@@ -190,11 +190,10 @@ impl Parser {
     fn let_statement(&mut self) -> ParseResult<Stmt> {
         self.consume(Token::Let, "Expected 'let'")?;
 
-        let name = if let Token::Identifier(name) = self.advance() {
-            name
-        } else {
+        let Token::Identifier(name) = self.peek() else {
             return Err(self.error("Expected identifier after 'let'".to_string()));
         };
+        self.advance();
 
         self.consume(Token::Equal, "Expected '=' after variable name")?;
         while self.match_token(&Token::Newline) {}
