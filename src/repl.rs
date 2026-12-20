@@ -54,8 +54,8 @@ Use :warnings on W2001 to restore it. Errors are always displayed."),
     help(":check", "PATH", "Check source against live bindings without running it",
         "Example: :check \"my draft.ject\"
 Checks syntax and names, not runtime errors. It does not initialize imports or add bindings."),
-    help(":edit", "NUMBER", "Open a history cell for editing without running it",
-        "Example: :edit 1
+    help(":edit", "NUMBER|failed", "Open a history cell or rejected input for editing",
+        "Example: :edit 1 or :edit failed
 Requires an interactive terminal. Enter submits the edited cell; Ctrl+C discards it."),
     help(":explain", "CODE", "Explain a diagnostic code and show how to fix it",
         "Example: :explain E3101
@@ -1173,7 +1173,8 @@ pub(crate) fn run(edit_cells: bool) {
 
     let renderer = diagnostic::DiagnosticRenderer::new();
     let mut buffer = String::new();
-    let mut recall: Option<String> = None;
+    let mut recall: Option<(String, usize)> = None;
+    let mut rejected: Option<(String, usize)> = None;
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
     let mut muted_warnings = BTreeSet::new();
@@ -1183,7 +1184,7 @@ pub(crate) fn run(edit_cells: bool) {
         helper.update(&interpreter);
         let prompt = if buffer.is_empty() { ">> " } else { ".. " };
         let input = match recall.take() {
-            Some(source) => editor.readline_with_initial(prompt, (source.as_str(), "")),
+            Some((source, cursor)) => editor.readline_with_initial(prompt, source.split_at(cursor)),
             None => editor.readline(prompt),
         };
         match input {
@@ -1239,8 +1240,15 @@ pub(crate) fn run(edit_cells: bool) {
                             (":edit", _) if !terminal => {
                                 eprintln!(":edit needs an interactive terminal.");
                             }
+                            (":edit", "failed") => match &rejected {
+                                Some(draft) => recall = Some(draft.clone()),
+                                None => eprintln!("No rejected cell is available to edit."),
+                            },
                             (":edit", number) => match recall_cell(editor.history(), number) {
-                                Ok(source) => recall = Some(source),
+                                Ok(source) => {
+                                    let cursor = source.len();
+                                    recall = Some((source, cursor));
+                                }
                                 Err(error) => eprintln!("{error}"),
                             },
                             (":save", selection) => match save_cells(editor.history(), selection) {
@@ -1260,6 +1268,7 @@ pub(crate) fn run(edit_cells: bool) {
                                     .load_imports(&interpreter);
                                 journal = None;
                                 session_started = false;
+                                rejected = None;
                                 println!("Session reset.");
                             }
                             (":stop", "") => match journal.take() {
@@ -1345,6 +1354,15 @@ pub(crate) fn run(edit_cells: bool) {
                         let diag =
                             diagnostic::parse_diagnostic(&error.message, error.line, error.column);
                         renderer.render(&diag, None, Some(&buffer));
+                        if terminal
+                            && buffer
+                                .chars()
+                                .all(|ch| !unsafe_path_character(ch) || matches!(ch, '\n' | '\t'))
+                        {
+                            let cursor = source_cursor(&buffer, error.line, error.column);
+                            rejected = Some((buffer.clone(), cursor));
+                            eprintln!("Use :edit failed to reopen this cell at the error.");
+                        }
                     }
                 }
                 buffer.clear();
@@ -1422,6 +1440,25 @@ fn history_preview(source: &str) -> String {
         preview.push('…');
     }
     preview
+}
+
+fn source_cursor(source: &str, line: Option<usize>, column: Option<usize>) -> usize {
+    let Some((line, column)) = line.zip(column) else {
+        return source.len();
+    };
+    let mut offset = 0;
+    for (index, text) in source.split_inclusive('\n').enumerate() {
+        if index + 1 == line {
+            let text = text.strip_suffix('\n').unwrap_or(text);
+            return offset
+                + text
+                    .char_indices()
+                    .nth(column.saturating_sub(1))
+                    .map_or(text.len(), |(byte, _)| byte);
+        }
+        offset += text.len();
+    }
+    source.len()
 }
 
 fn recall_cell(history: &DefaultHistory, number: &str) -> Result<String, &'static str> {

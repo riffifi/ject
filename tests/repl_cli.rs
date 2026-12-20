@@ -609,3 +609,21 @@ fn warning_controls_mute_only_the_selected_code() {
     assert!(output_lines(&out).any(|line| line == "41"), "{out}");
     assert!(output_lines(&out).any(|line| line == "42"), "{out}");
 }
+
+#[test]
+fn field_access_failure_has_a_specific_explanation() {
+    let (out, err) = repl(concat!(
+        "fn get_field(x) return x.nope end\n",
+        "get_field(5)\n",
+        ":explain E3009\n",
+    ));
+    assert!(
+        err.contains("error[E3009]: Cannot access field 'nope' on integer"),
+        "{err}"
+    );
+    assert!(err.contains("check the value before the dot"), "{err}");
+    assert!(
+        out.contains("E3009: Field access requires a dictionary, struct, or module"),
+        "{out}"
+    );
+}

@@ -32,7 +32,9 @@ class Session:
                 os._exit(127)
 
     def send(self, value):
-        os.write(self.fd, value.encode("utf-8"))
+        remaining = memoryview(value.encode("utf-8"))
+        while remaining:
+            remaining = remaining[os.write(self.fd, remaining):]
 
     def expect(self, pattern):
         deadline = time.monotonic() + 8
@@ -253,6 +255,16 @@ def main(executable):
             repl.send('print "sec\x1b[C"\r')
             repl.expect(rb"\r\nsec\r\n")
             repl.fresh_prompt()
+            repl.send("let = 42\r")
+            repl.expect(rb"Use :edit failed to reopen this cell at the error.")
+            repl.fresh_prompt()
+            repl.send(":edit failed\r")
+            repl.fresh_prompt()
+            repl.send("fixed_name \r")
+            repl.expect(rb"fixed_name: integer = ")
+            repl.fresh_prompt()
+            repl.send("fixed_name\r")
+            repl.result(42, preview=True)
             wide = "東京" * 10
             repl.send(f'["{wide}", "{wide}"]\r')
             repl.expect(rb'\r\narray = (?:\x1b\[2m)?\[(?:\x1b\[0m)?\r\n  (?:\x1b\[32m)?"')

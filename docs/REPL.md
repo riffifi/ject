@@ -48,6 +48,8 @@ until it returns.
   optional search is a case-sensitive substring, including within multiline
   cells. **`:show NUMBER`** displays a read-only, line-numbered preview without
   evaluating anything (up to 200 lines or 8,192 source characters).
+  **`:edit failed`** reopens the latest syntax error at the reported location.
+  Edit the source and press Enter to submit it again.
   **`:edit NUMBER`** loads one into the terminal prompt as editable
   text without running it. Press Enter to submit or Ctrl+C to discard the
   draft. Numbers are relative to the newest entry and can change after a
