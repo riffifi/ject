@@ -158,3 +158,17 @@ test. The first comparative capture used utop 2.17.0 with OCaml 5.4.1. Both
 REPLs displayed a value after declaring a binding. utop displayed the inferred
 static type. Ject displayed its runtime type and showed the dictionary's size
 in the following completion. Broader comparison still needs the task matrix.
+
+### Run the terminal latency baseline
+
+Build with `cargo build --release --locked --bin ject`, then run
+`python3 scripts/bench-repl-pty.py target/release/ject --check` on Linux or macOS.
+The driver uses an 80-column PTY, disables color, and reports median, p95, and
+maximum after five warm-up iterations. It measures the interval from writing a
+key to observing the expected edit in the PTY output. This excludes the
+terminal emulator's drawing time. The fixture measures basic editing and a
+cached binding completion. The driver repeats both measurements after creating 512 synthetic bindings. History uses the REPL default limit.
+It also measures a 1 MiB bracketed paste in cell mode through the last
+visible marker, cancels it, and verifies the next evaluation. The paste is
+intentionally discarded because it exceeds the submitted-cell limit. Cold
+discovery and Windows need separate measurements.

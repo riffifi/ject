@@ -1002,6 +1002,27 @@ print my_variabl
     }
 
     #[test]
+    fn unique_name_suggestion_includes_a_positioned_edit() {
+        let source = "let count_total = 42\ncount_totla + 1";
+        let tokens: Vec<_> = Lexer::new(source)
+            .tokenize_with_positions()
+            .into_iter()
+            .map(|token| (token.token, token.position))
+            .collect();
+        let statements = Parser::new(tokens.clone()).parse().unwrap();
+        let (diagnostics, _) = Linter::new()
+            .with_tokens_and_source(tokens, source.into())
+            .lint_repl(&statements);
+        let edit = diagnostics
+            .iter()
+            .find_map(|diagnostic| diagnostic.edit.as_ref())
+            .unwrap();
+        assert_eq!(edit.span, crate::diagnostic::SourceSpan::new(2, 1, 11));
+        assert_eq!(edit.original, "count_totla");
+        assert_eq!(edit.replacement, "count_total");
+    }
+
+    #[test]
     fn test_function_name_suggestion() {
         let (errors, _) = lint(
             r#"
