@@ -659,3 +659,23 @@ fn locals_show_the_innermost_failed_named_call() {
         "{out}"
     );
 }
+
+#[test]
+fn frame_selects_outer_call_locals() {
+    let (out, err) = repl(concat!(
+        "fn explode(x) return x.nope end\n",
+        "fn outer(y) return explode(y + 1) end\n",
+        "outer(5)\n",
+        ":frames\n",
+        ":locals\n",
+        ":frame 2\n",
+        ":locals\n",
+        ":frame 0\n",
+    ));
+    assert!(out.contains("* 1  explode"), "{out}");
+    assert!(out.contains("  2  outer"), "{out}");
+    assert!(out.contains("x: integer = 6"), "{out}");
+    assert!(out.contains("Selected frame 2 (outer)"), "{out}");
+    assert!(out.contains("y: integer = 5"), "{out}");
+    assert!(err.contains("No such saved frame"), "{err}");
+}
