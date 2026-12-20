@@ -150,6 +150,17 @@ inside a name, named and local imports, multiline editing, interrupts,
 inspection, history recall, and journal recovery. It does not measure latency,
 keyboard discoverability, terminal-width adaptation, or Windows ConPTY.
 
+A Linux PTY comparison used Ject 1.1.0 built from commit `4c5e816`,
+OCaml 5.4.1 with `-noinit`, and utop 2.17.0 with
+`-init /dev/null -no-autoload`. Each ran from a fresh directory in a
+100-column terminal. The test defined `count_total` as 41, evaluated
+`count_totla + 1`, then retried with `count_total + 1`. OCaml and utop
+received the usual `;;` terminator. All three pointed to the misspelled
+identifier, suggested `count_total`, and returned 42 on retry without
+requiring the binding to be recreated. Ject additionally printed the
+diagnostic code and a numbered source span. The retry was retyped for each
+tool, so this run does not establish which offers faster keyboard recovery.
+
 The editor currently configures Rustyline's list completion. The preview
 renderer wraps at a fixed width of 68 columns. Use these two paths as initial
 implementation targets. Validate 40-, 80-, and 120-column rendering before
