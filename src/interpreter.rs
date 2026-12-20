@@ -53,6 +53,11 @@ pub fn get_runtime_suggestion(message: &str) -> String {
     String::new()
 }
 
+pub struct ReplFailureFrame {
+    pub name: String,
+    pub locals: Vec<String>,
+}
+
 #[derive(Debug)]
 pub struct RuntimeError {
     pub message: String,
@@ -153,7 +158,7 @@ pub struct Interpreter {
     current_package: Option<String>,
     compiled_program: Option<crate::module_artifact::Program>,
     compiled_scope: Option<String>,
-    failed_repl_locals: Option<Vec<String>>,
+    failed_repl_frames: Vec<ReplFailureFrame>,
     compiled_native_checksums: HashMap<String, String>,
     // Checked periodically inside loop bodies. A host (e.g. the REPL) can share this
     // with a Ctrl+C handler to interrupt a runaway script -- e.g. an infinite `while
@@ -201,7 +206,7 @@ impl Interpreter {
             current_package: None,
             compiled_program: None,
             compiled_scope: None,
-            failed_repl_locals: None,
+            failed_repl_frames: Vec::new(),
             compiled_native_checksums: HashMap::new(),
             interrupt_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -262,15 +267,15 @@ impl Interpreter {
 
     pub fn set_repl_cell_source(&mut self, source: Option<String>) {
         self.module_dir_stack[0].1 = source;
-        self.failed_repl_locals = None;
+        self.failed_repl_frames.clear();
     }
 
-    pub fn take_repl_failure_locals(&mut self) -> Option<Vec<String>> {
-        self.failed_repl_locals.take()
+    pub fn take_repl_failure_frames(&mut self) -> Vec<ReplFailureFrame> {
+        std::mem::take(&mut self.failed_repl_frames)
     }
 
-    fn capture_repl_failure_locals(&mut self) {
-        if self.module_dir_stack[0].1.is_none() || self.failed_repl_locals.is_some() {
+    fn capture_repl_failure_frame(&mut self, name: &str) {
+        if self.module_dir_stack[0].1.is_none() || self.failed_repl_frames.len() >= 16 {
             return;
         }
         let mut locals = Vec::new();
@@ -302,7 +307,9 @@ impl Interpreter {
             locals.push(format!("{name}: {kind} = {preview}"));
         });
         locals.sort_unstable();
-        self.failed_repl_locals = Some(locals);
+        let name = name.chars().take(80).flat_map(char::escape_debug).collect();
+        self.failed_repl_frames
+            .push(ReplFailureFrame { name, locals });
     }
 
     fn callable_source(&self) -> Option<String> {
@@ -806,7 +813,7 @@ impl Interpreter {
                     Ok(other) => Ok(other),
                     Err(e) => {
                         // Runtime error from function call - convert to throw
-                        self.failed_repl_locals = None;
+                        self.failed_repl_frames.clear();
                         self.environment.push_scope();
                         if let Some(var_name) = catch_var {
                             self.environment
@@ -2587,7 +2594,7 @@ impl Interpreter {
             .as_ref()
             .is_err_and(|error| error.message != "Interrupted")
         {
-            self.capture_repl_failure_locals();
+            self.capture_repl_failure_frame(name);
         }
         self.environment.pop_scope();
         self.environment = saved_env;

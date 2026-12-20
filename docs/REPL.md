@@ -34,8 +34,10 @@ until it returns.
   displays `n: integer = 42`. Function previews show parameters and simple
   defaults. An ellipsis stands in for a longer default expression.
 - After a runtime error, **`:frames`** shows the saved call stack and any
-  available call sites. **`:locals`** previews up to 64 bindings from the
-  innermost failed named call. Scalars show their values and composite values
+  available call sites. Select a saved named call with **`:frame NUMBER`**.
+  Up to 16 frames are available, with frame 1 as the innermost call.
+  **`:locals`** previews up to 64 bindings from the selected call.
+  Scalars show their values and composite values
   show their types. The next successful interactive cell, `:forget`, or
   `:reset` clears the saved information.
 - **`:help COMMAND`** gives syntax and an example, such as `:help restore`.

@@ -60,7 +60,10 @@ Use a code printed in a diagnostic heading. From the shell, run ject --explain C
     help(":frames", "", "Show the last runtime call stack",
         "Example: :frames
 A successful cell or :forget clears the saved stack."),
-    help(":locals", "", "Show local values from the innermost failed named call",
+    help(":frame", "NUMBER", "Select a saved named call for local inspection",
+        "Example: :frame 2
+Use :frames to see the available frame numbers."),
+    help(":locals", "", "Show local values from the selected failed call",
         "Example: :locals"),
     help(":forget", "", "Clear the saved runtime call stack",
         "Example: :forget"),
@@ -1157,7 +1160,8 @@ pub(crate) fn run(edit_cells: bool) {
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
     let mut cell_sources = CellSources::default();
-    let mut last_locals: Option<Vec<String>> = None;
+    let mut saved_frames: Vec<crate::interpreter::ReplFailureFrame> = Vec::new();
+    let mut selected_frame = 0;
     let last_frames = std::cell::RefCell::new(Vec::new());
     loop {
         let helper = editor.helper_mut().expect("installed REPL helper");
@@ -1193,8 +1197,32 @@ pub(crate) fn run(edit_cells: bool) {
                             .split_once(char::is_whitespace)
                             .map_or((trimmed, ""), |(verb, rest)| (verb, rest.trim()));
                         match (verb, arg) {
-                            (":frames", "") => show_frames(&last_frames.borrow()),
-                            (":locals", "") => match last_locals.as_deref() {
+                            (":frames", "") => {
+                                show_frames(&last_frames.borrow());
+                                for (index, frame) in saved_frames.iter().enumerate() {
+                                    let marker = if index == selected_frame { "*" } else { " " };
+                                    println!("{marker} {}  {}", index + 1, frame.name);
+                                }
+                            }
+                            (":frame", number) => {
+                                let index =
+                                    number.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                                match index.and_then(|index| {
+                                    saved_frames.get(index).map(|frame| (index, frame))
+                                }) {
+                                    Some((index, frame)) => {
+                                        selected_frame = index;
+                                        println!("Selected frame {} ({})", index + 1, frame.name);
+                                    }
+                                    None => {
+                                        eprintln!("No such saved frame. Use :frames to list them.")
+                                    }
+                                }
+                            }
+                            (":locals", "") => match saved_frames
+                                .get(selected_frame)
+                                .map(|frame| frame.locals.as_slice())
+                            {
                                 Some([]) => println!("The failed call has no locals."),
                                 Some(locals) => {
                                     locals.iter().for_each(|local| println!("  {local}"))
@@ -1202,7 +1230,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 None => println!("No failed call locals are available."),
                             },
                             (":forget", "") => {
-                                last_locals = None;
+                                saved_frames.clear();
                                 last_frames.borrow_mut().clear();
                                 println!("Cleared the saved runtime call stack.");
                             }
@@ -1264,7 +1292,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 session_started = false;
                                 cell_sources = CellSources::default();
                                 last_frames.borrow_mut().clear();
-                                last_locals = None;
+                                saved_frames.clear();
                                 rejected = None;
                                 println!("Session reset.");
                             }
@@ -1354,13 +1382,14 @@ pub(crate) fn run(edit_cells: bool) {
                             &output,
                         );
                         interrupt.store(false, Ordering::Relaxed);
-                        let captured_locals = interpreter.take_repl_failure_locals();
+                        let captured_frames = interpreter.take_repl_failure_frames();
                         interpreter.set_repl_cell_source(None);
                         if outcome == EvalOutcome::RuntimeError {
-                            last_locals = captured_locals;
+                            saved_frames = captured_frames;
+                            selected_frame = 0;
                         }
                         if outcome == EvalOutcome::Complete {
-                            last_locals = None;
+                            saved_frames.clear();
                             last_frames.borrow_mut().clear();
                         }
                         finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
