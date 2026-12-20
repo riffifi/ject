@@ -79,6 +79,9 @@ impl RuntimeError {
         {
             self.message
                 .push_str(&format!("\n  --> {}:{}", span.line, span.column));
+            if span.length > 1 {
+                self.message.push_str(&format!(" +{}", span.length));
+            }
         }
         self
     }

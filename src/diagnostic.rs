@@ -451,10 +451,15 @@ pub fn runtime_diagnostic(message: &str) -> Diagnostic {
             continue;
         }
         if let Some(location) = detail.strip_prefix("-->") {
-            let mut parts = location.trim().rsplitn(3, ':');
+            let location = location.trim();
+            let (location, width) = location
+                .rsplit_once(" +")
+                .and_then(|(location, width)| Some((location, width.parse::<usize>().ok()?)))
+                .unwrap_or((location, 1));
+            let mut parts = location.rsplitn(3, ':');
             if let (Some(column), Some(line)) = (parts.next(), parts.next()) {
                 if let (Ok(line), Ok(column)) = (line.parse(), column.parse()) {
-                    d = d.with_span(line, column, 1);
+                    d = d.with_span(line, column, width);
                     if let Some(filename) = parts.next() {
                         d = d.with_filename(filename.to_string());
                     }
