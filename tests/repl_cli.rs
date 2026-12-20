@@ -611,9 +611,18 @@ fn field_access_failure_has_a_specific_explanation() {
 
 #[test]
 fn runtime_error_shows_source_from_the_defining_cell() {
-    let (_, err) = repl("fn fail(x)\n    return x.nope\nend\nfail(5)\n");
+    let (_, err) = repl(
+        "fn fail(x)\n    return x.nope\nend\nfn outer(x)\n    return fail(x)\nend\nouter(5)\n",
+    );
     assert!(err.contains("<cell 1>:2:12"), "{err}");
     assert!(err.contains("return x.nope"), "{err}");
     assert!(err.contains("^^^^^^"), "{err}");
-    assert!(err.contains("at fail"), "{err}");
+    let inner = err.find("at fail").unwrap();
+    let inner_call = err.find("called from <cell 2>:2:12").unwrap();
+    let outer = err.find("at outer").unwrap();
+    let outer_call = err.find("called from <cell 3>:1:1").unwrap();
+    assert!(
+        inner < inner_call && inner_call < outer && outer < outer_call,
+        "{err}"
+    );
 }

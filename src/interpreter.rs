@@ -71,7 +71,7 @@ impl RuntimeError {
         self
     }
 
-    fn with_location(mut self, span: crate::diagnostic::SourceSpan) -> Self {
+    fn with_location(mut self, span: crate::diagnostic::SourceSpan, source: Option<&str>) -> Self {
         if !self
             .message
             .lines()
@@ -82,6 +82,17 @@ impl RuntimeError {
             if span.length > 1 {
                 self.message.push_str(&format!(" +{}", span.length));
             }
+        } else if self
+            .message
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("  at "))
+        {
+            let source = source.unwrap_or("<input>");
+            self.message.push_str(&format!(
+                "\n  called from {source}:{}:{}",
+                span.line, span.column
+            ));
         }
         self
     }
@@ -789,7 +800,7 @@ impl Interpreter {
         match expr {
             Expr::Located { expression, span } => self
                 .evaluate_expression(expression)
-                .map_err(|error| error.with_location(*span)),
+                .map_err(|error| error.with_location(*span, self.callable_source().as_deref())),
             Expr::Integer(n) => Ok(Value::Integer(*n)),
             Expr::Float(f) => Ok(Value::Float(*f)),
             Expr::String(s) => Ok(Value::String(s.clone())),

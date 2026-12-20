@@ -477,10 +477,8 @@ pub fn runtime_diagnostic(message: &str) -> Diagnostic {
                     help.push_str(detail);
                 }
             }
-        } else {
-            if let Some(frame) = detail.strip_prefix("at ") {
-                d = d.with_note(format!("at {frame}"));
-            }
+        } else if detail.starts_with("at ") || detail.starts_with("called from ") {
+            d = d.with_note(detail.to_owned());
         }
     }
     if let Some(help) = check_help {
