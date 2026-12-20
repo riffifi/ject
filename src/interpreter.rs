@@ -244,6 +244,10 @@ impl Interpreter {
             .unwrap_or_default()
     }
 
+    pub fn set_repl_cell_source(&mut self, source: Option<String>) {
+        self.module_dir_stack[0].1 = source;
+    }
+
     fn callable_source(&self) -> Option<String> {
         self.compiled_scope.clone().or_else(|| {
             self.module_dir_stack

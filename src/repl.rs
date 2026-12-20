@@ -13,7 +13,7 @@ use rustyline::{
     EventHandler, Helper, KeyCode, KeyEvent, Modifiers, Movement, RepeatCount,
 };
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -1033,9 +1033,34 @@ impl ConditionalEventHandler for CellEdit {
 
 type PositionedTokens = Vec<(crate::lexer::Token, crate::lexer::SourcePosition)>;
 
+#[derive(Default)]
+struct CellSources {
+    next: usize,
+    recent: VecDeque<(String, String)>,
+}
+
+impl CellSources {
+    fn record(&mut self, source: &str) -> String {
+        self.next += 1;
+        let label = format!("<cell {}>", self.next);
+        if self.recent.len() == 64 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((label.clone(), source.to_owned()));
+        label
+    }
+
+    fn get(&self, label: &str) -> Option<&str> {
+        self.recent
+            .iter()
+            .find_map(|(name, source)| (name == label).then_some(source.as_str()))
+    }
+}
+
 struct ReplOutput<'a> {
     renderer: &'a diagnostic::DiagnosticRenderer,
     columns: Option<usize>,
+    cell_sources: &'a CellSources,
 }
 
 pub(crate) fn run(edit_cells: bool) {
@@ -1123,6 +1148,7 @@ pub(crate) fn run(edit_cells: bool) {
     let mut rejected: Option<(String, usize)> = None;
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
+    let mut cell_sources = CellSources::default();
     loop {
         let helper = editor.helper_mut().expect("installed REPL helper");
         helper.pending.clone_from(&buffer);
@@ -1136,6 +1162,7 @@ pub(crate) fn run(edit_cells: bool) {
             Ok(line) => {
                 let output = ReplOutput {
                     renderer: &renderer,
+                    cell_sources: &cell_sources,
                     columns: editor
                         .dimensions()
                         .map(|(width, _)| width)
@@ -1211,6 +1238,7 @@ pub(crate) fn run(edit_cells: bool) {
                                     .load_imports(&interpreter);
                                 journal = None;
                                 session_started = false;
+                                cell_sources = CellSources::default();
                                 rejected = None;
                                 println!("Session reset.");
                             }
@@ -1281,6 +1309,14 @@ pub(crate) fn run(edit_cells: bool) {
                         }
                         let _ = editor.add_history_entry(&buffer);
                         interrupt.store(false, Ordering::Relaxed);
+                        let columns = output.columns;
+                        let label = cell_sources.record(&buffer);
+                        interpreter.set_repl_cell_source(Some(label));
+                        let output = ReplOutput {
+                            renderer: &renderer,
+                            columns,
+                            cell_sources: &cell_sources,
+                        };
                         let outcome = evaluate(
                             &buffer,
                             None,
@@ -1291,6 +1327,7 @@ pub(crate) fn run(edit_cells: bool) {
                             &output,
                         );
                         interrupt.store(false, Ordering::Relaxed);
+                        interpreter.set_repl_cell_source(None);
                         finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
                     }
                     Err(error) => {
@@ -2105,7 +2142,18 @@ fn evaluate(
             if error.message == "Interrupted" {
                 println!("\n^C");
             } else {
-                super::render_runtime(output.renderer, &error.message, filename, source);
+                let diagnostic = diagnostic::runtime_diagnostic(&error.message);
+                if let Some(cell) = diagnostic
+                    .filename
+                    .as_deref()
+                    .filter(|name| name.starts_with("<cell ") && name.ends_with('>'))
+                {
+                    output
+                        .renderer
+                        .render(&diagnostic, Some(cell), output.cell_sources.get(cell));
+                } else {
+                    super::render_runtime(output.renderer, &error.message, filename, source);
+                }
             }
             // Keep definitions that actually ran, but never perform the execution
             // again or remember signatures declared after the error.
