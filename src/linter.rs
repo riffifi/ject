@@ -23,6 +23,7 @@ struct FunctionSignature {
 
 #[derive(Debug, Clone)]
 struct LintError {
+    edit: Option<crate::diagnostic::DiagnosticEdit>,
     message: String,
     position: Option<crate::lexer::SourcePosition>,
 }
@@ -317,6 +318,7 @@ impl Linter {
             if let Some(pos) = &error.position {
                 diagnostic = self.with_diagnostic_location(diagnostic, pos);
             }
+            diagnostic.edit.clone_from(&error.edit);
             diagnostics.push(diagnostic);
         }
 
@@ -603,6 +605,7 @@ impl Linter {
                 };
                 if self.binding_is_mutable(root) == Some(false) {
                     self.errors.push(LintError {
+                        edit: None,
                         message: format!("cannot assign through immutable binding `{root}`"),
                         position: self.find_identifier_position(root),
                     });
@@ -613,6 +616,7 @@ impl Linter {
                         if !self.use_variable(name) {
                             let position = self.find_identifier_position(name);
                             self.errors.push(LintError {
+                                edit: None,
                                 message: format!("cannot assign to undeclared variable `{}`", name),
                                 position,
                             });
@@ -623,6 +627,7 @@ impl Linter {
                         if !self.use_variable(object) {
                             let position = self.find_identifier_position(object);
                             self.errors.push(LintError {
+                                edit: None,
                                 message: format!(
                                     "cannot index into undeclared variable `{}`",
                                     object
@@ -637,6 +642,7 @@ impl Linter {
                         if !self.use_variable(object) {
                             let position = self.find_identifier_position(object);
                             self.errors.push(LintError {
+                                edit: None,
                                 message: format!(
                                     "cannot chain-index assign on undeclared variable `{}`",
                                     object
@@ -653,6 +659,7 @@ impl Linter {
                         if !self.use_variable(object) {
                             let position = self.find_identifier_position(object);
                             self.errors.push(LintError {
+                                edit: None,
                                 message: format!(
                                     "cannot assign field on undeclared variable `{}`",
                                     object
@@ -765,6 +772,7 @@ impl Linter {
                 self.analyze_expr(expr);
                 if !self.in_function {
                     self.errors.push(LintError {
+                        edit: None,
                         message: "`return` outside of function".to_string(),
                         position,
                     });
@@ -774,6 +782,7 @@ impl Linter {
                 let position = self.take_return_position(None);
                 if !self.in_function {
                     self.errors.push(LintError {
+                        edit: None,
                         message: "`return` outside of function".to_string(),
                         position,
                     });
@@ -808,6 +817,7 @@ impl Linter {
                         Ok(interface) => Some(interface),
                         Err(message) => {
                             self.errors.push(LintError {
+                                edit: None,
                                 message,
                                 position: self.find_module_position(module_path),
                             });
@@ -831,6 +841,7 @@ impl Linter {
                         } else if let Some(interface) = &module_api {
                             if interface.export(item).is_none() {
                                 self.errors.push(LintError {
+                                    edit: None,
                                     message: format!(
                                         "module '{module_path}' does not export '{item}'"
                                     ),
@@ -954,6 +965,7 @@ impl Linter {
                 if !self.in_loop {
                     let keyword = if is_break { "break" } else { "continue" };
                     self.errors.push(LintError {
+                        edit: None,
                         message: format!("`{keyword}` outside of loop"),
                         position,
                     });
@@ -1012,7 +1024,24 @@ impl Linter {
                         }
                     }
 
-                    self.errors.push(LintError { message, position });
+                    let edit = match (suggestions.as_slice(), position.as_ref()) {
+                        ([replacement], Some(position))
+                            if self.expression_start == Some((position.line, position.column))
+                                && self.positioned_tokens.iter().filter(|(token, _)| {
+                                    matches!(token, crate::lexer::Token::Identifier(identifier) if identifier == name)
+                                }).take(2).count() == 1 => Some(crate::diagnostic::DiagnosticEdit {
+                            span: crate::diagnostic::SourceSpan::new(position.line, position.column, name.chars().count()),
+                            original: name.clone(),
+                            replacement: replacement.clone(),
+                        }),
+                        _ => None,
+                    };
+
+                    self.errors.push(LintError {
+                        message,
+                        position,
+                        edit,
+                    });
                 }
             }
             Expr::Binary { left, right, .. } => {
@@ -1027,6 +1056,7 @@ impl Linter {
                 if let Expr::Identifier(name) = target.as_ref() {
                     if self.binding_is_mutable(name) == Some(false) {
                         self.errors.push(LintError {
+                            edit: None,
                             message: format!("cannot assign through immutable binding `{name}`"),
                             position: self.find_identifier_position(name),
                         });
@@ -1105,6 +1135,7 @@ impl Linter {
                             .is_some_and(|api| api.export(field).is_none())
                         {
                             self.errors.push(LintError {
+                                edit: None,
                                 message: format!(
                                     "module alias '{alias}' does not export '{field}'"
                                 ),
@@ -1122,6 +1153,7 @@ impl Linter {
                 if !self.find_variable(struct_name) {
                     let position = self.find_identifier_position(struct_name);
                     self.errors.push(LintError {
+                        edit: None,
                         message: format!("use of undeclared struct `{}`", struct_name),
                         position,
                     });
@@ -1417,6 +1449,7 @@ impl Linter {
                 Argument::Positional(_) => {
                     if positional_count >= signature.parameters.len() {
                         self.errors.push(LintError {
+                            edit: None,
                             message: format!("too many arguments for function `{}`", func_name),
                             position,
                         });
@@ -1441,6 +1474,7 @@ impl Linter {
                     Some(index) => {
                         if resolved_args[index] {
                             self.errors.push(LintError {
+                                edit: None,
                                 message: format!(
                                     "argument `{}` specified multiple times in call to `{}`",
                                     name, func_name
@@ -1453,6 +1487,7 @@ impl Linter {
                     }
                     None => {
                         self.errors.push(LintError {
+                            edit: None,
                             message: format!(
                                 "unknown parameter `{}` for function `{}`",
                                 name, func_name
@@ -1469,6 +1504,7 @@ impl Linter {
         for (i, param) in signature.parameters.iter().enumerate() {
             if !resolved_args[i] && param.default_value.is_none() {
                 self.errors.push(LintError {
+                    edit: None,
                     message: format!(
                         "missing required argument `{}` for function `{}`",
                         param.name, func_name
