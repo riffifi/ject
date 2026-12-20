@@ -57,6 +57,11 @@ Requires an interactive terminal. Enter submits the edited cell; Ctrl+C discards
     help(":explain", "CODE", "Explain a diagnostic code and show how to fix it",
         "Example: :explain E3101
 Use a code printed in a diagnostic heading. From the shell, run ject --explain CODE."),
+    help(":frames", "", "Show the last runtime call stack",
+        "Example: :frames
+A successful cell or :forget clears the saved stack."),
+    help(":forget", "", "Clear the saved runtime call stack",
+        "Example: :forget"),
     help(":help", "[COMMAND]", "List commands or show targeted help",
         "Example: :help load
 Type :help keys for keyboard shortcuts. Tab completes help topics."),
@@ -1061,6 +1066,7 @@ struct ReplOutput<'a> {
     renderer: &'a diagnostic::DiagnosticRenderer,
     columns: Option<usize>,
     cell_sources: &'a CellSources,
+    last_frames: &'a std::cell::RefCell<Vec<String>>,
 }
 
 pub(crate) fn run(edit_cells: bool) {
@@ -1149,6 +1155,7 @@ pub(crate) fn run(edit_cells: bool) {
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
     let mut cell_sources = CellSources::default();
+    let last_frames = std::cell::RefCell::new(Vec::new());
     loop {
         let helper = editor.helper_mut().expect("installed REPL helper");
         helper.pending.clone_from(&buffer);
@@ -1163,6 +1170,7 @@ pub(crate) fn run(edit_cells: bool) {
                 let output = ReplOutput {
                     renderer: &renderer,
                     cell_sources: &cell_sources,
+                    last_frames: &last_frames,
                     columns: editor
                         .dimensions()
                         .map(|(width, _)| width)
@@ -1182,6 +1190,11 @@ pub(crate) fn run(edit_cells: bool) {
                             .split_once(char::is_whitespace)
                             .map_or((trimmed, ""), |(verb, rest)| (verb, rest.trim()));
                         match (verb, arg) {
+                            (":frames", "") => show_frames(&last_frames.borrow()),
+                            (":forget", "") => {
+                                last_frames.borrow_mut().clear();
+                                println!("Cleared the saved runtime call stack.");
+                            }
                             (":history", query) => show_history(editor.history(), query),
                             (":show", number) => show_history_cell(editor.history(), number),
                             (":imports", prefix) => show_imports(
@@ -1239,6 +1252,7 @@ pub(crate) fn run(edit_cells: bool) {
                                 journal = None;
                                 session_started = false;
                                 cell_sources = CellSources::default();
+                                last_frames.borrow_mut().clear();
                                 rejected = None;
                                 println!("Session reset.");
                             }
@@ -1316,6 +1330,7 @@ pub(crate) fn run(edit_cells: bool) {
                             renderer: &renderer,
                             columns,
                             cell_sources: &cell_sources,
+                            last_frames: &last_frames,
                         };
                         let outcome = evaluate(
                             &buffer,
@@ -1328,6 +1343,9 @@ pub(crate) fn run(edit_cells: bool) {
                         );
                         interrupt.store(false, Ordering::Relaxed);
                         interpreter.set_repl_cell_source(None);
+                        if outcome == EvalOutcome::Complete {
+                            last_frames.borrow_mut().clear();
+                        }
                         finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
                     }
                     Err(error) => {
@@ -1360,6 +1378,16 @@ pub(crate) fn run(edit_cells: bool) {
     }
     if let Some(path) = history {
         let _ = editor.append_history(&path);
+    }
+}
+
+fn show_frames(frames: &[String]) {
+    if frames.is_empty() {
+        println!("No runtime call stack is available.");
+        return;
+    }
+    for frame in frames {
+        println!("  {frame}");
     }
 }
 
@@ -2143,6 +2171,20 @@ fn evaluate(
                 println!("\n^C");
             } else {
                 let diagnostic = diagnostic::runtime_diagnostic(&error.message);
+                if filename.is_none() {
+                    *output.last_frames.borrow_mut() = diagnostic
+                        .notes
+                        .iter()
+                        .filter(|note| note.starts_with("at ") || note.starts_with("called from "))
+                        .take(64)
+                        .map(|note| {
+                            note.chars()
+                                .filter(|&ch| !unsafe_path_character(ch))
+                                .take(256)
+                                .collect()
+                        })
+                        .collect();
+                }
                 if let Some(cell) = diagnostic
                     .filename
                     .as_deref()

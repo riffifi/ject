@@ -626,3 +626,18 @@ fn runtime_error_shows_source_from_the_defining_cell() {
         "{err}"
     );
 }
+
+#[test]
+fn frames_can_be_revisited_until_a_successful_cell() {
+    let (out, _) = repl(concat!(
+        "fn explode(x) return x.nope end\n",
+        "explode(5)\n",
+        ":frames\n",
+        "41 + 1\n",
+        ":frames\n",
+    ));
+    let frame = out.find("at explode").unwrap();
+    let call = out.find("called from <cell 2>:1:1").unwrap();
+    let empty = out.find("No runtime call stack is available.").unwrap();
+    assert!(frame < call && call < empty, "{out}");
+}

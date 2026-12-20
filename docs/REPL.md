@@ -33,6 +33,9 @@ until it returns.
   runtime type, and a bounded preview of its value. For example, `let n = 42`
   displays `n: integer = 42`. Function previews show parameters and simple
   defaults. An ellipsis stands in for a longer default expression.
+- After a runtime error, **`:frames`** shows the saved call stack and any
+  available call sites. The next successful interactive cell, `:forget`, or
+  `:reset` clears it.
 - **`:help COMMAND`** gives syntax and an example, such as `:help restore`.
   Use `:help keys` for shortcuts. Typing help never runs the target command.
 - **`:imports [PREFIX]`** lists copyable import statements for standard modules
