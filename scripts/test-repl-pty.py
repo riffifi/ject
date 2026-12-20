@@ -228,6 +228,12 @@ def main(executable):
             repl.result(42, preview=True)
             repl.send("21 *\x1b[C\r")
             repl.result(42, preview=True)
+            repl.send('print "secret"\r')
+            repl.expect(rb"\r\nsecret\r\n")
+            repl.fresh_prompt()
+            repl.send('print "sec\x1b[C"\r')
+            repl.expect(rb"\r\nsec\r\n")
+            repl.fresh_prompt()
             wide = "東京" * 10
             repl.send(f'["{wide}", "{wide}"]\r')
             repl.expect(rb'\r\narray = (?:\x1b\[2m)?\[(?:\x1b\[0m)?\r\n  (?:\x1b\[32m)?"')
