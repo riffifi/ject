@@ -590,3 +590,21 @@ fn typo_suggestions_prefer_case_only_corrections_to_partial_builtin_names() {
     let (_, err) = repl("let fileName = 1\nFilename\nexit\n");
     assert!(err.contains("= help: did you mean `fileName`?"), "{err}");
 }
+
+#[test]
+fn field_access_failure_has_a_specific_explanation() {
+    let (out, err) = repl(concat!(
+        "fn get_field(x) return x.nope end\n",
+        "get_field(5)\n",
+        ":explain E3009\n",
+    ));
+    assert!(
+        err.contains("error[E3009]: Cannot access field 'nope' on integer"),
+        "{err}"
+    );
+    assert!(err.contains("check the value before the dot"), "{err}");
+    assert!(
+        out.contains("E3009: Field access requires a dictionary, struct, or module"),
+        "{out}"
+    );
+}
