@@ -114,6 +114,10 @@ still prints `42`. Remove the binding or rename it to `_spare` if you intend
 to keep it unused. Top-level bindings can be used in later submissions, so a
 top-level binding does not warn merely because it has yet to be used.
 
+Use `:warnings off W2001` to hide that warning code for the session.
+`:warnings` lists muted codes, and `:warnings on W2001` restores it. Muting
+changes display only. Errors still appear and still block execution.
+
 If a cell fails to parse or check, fix the highlighted source and submit it
 again. If execution fails, statements that already ran may have changed the
 session. Use `:bindings` to see what's available. For a file, use
