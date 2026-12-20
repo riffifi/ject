@@ -592,6 +592,25 @@ fn typo_suggestions_prefer_case_only_corrections_to_partial_builtin_names() {
 }
 
 #[test]
+fn warning_controls_mute_only_the_selected_code() {
+    let (out, err) = repl(concat!(
+        ":warnings off w2001\n",
+        "fn muted_fn()\nlet muted_local = 0\nreturn 41\nend\n",
+        "muted_fn()\n",
+        ":warnings off E2001\n",
+        "missing_name\n",
+        ":warnings on W2001\n",
+        "fn visible_fn()\nlet visible_local = 0\nreturn 42\nend\n",
+        "visible_fn()\n",
+    ));
+    assert!(!err.contains("muted_local"), "{err}");
+    assert!(err.contains("visible_local"), "{err}");
+    assert!(err.contains("error[E2001]"), "{err}");
+    assert!(output_lines(&out).any(|line| line == "41"), "{out}");
+    assert!(output_lines(&out).any(|line| line == "42"), "{out}");
+}
+
+#[test]
 fn field_access_failure_has_a_specific_explanation() {
     let (out, err) = repl(concat!(
         "fn get_field(x) return x.nope end\n",

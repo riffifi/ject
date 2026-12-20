@@ -47,6 +47,9 @@ const fn help(
 }
 
 const COMMANDS: &[CommandHelp] = &[
+    help(":warnings", "[off CODE|on CODE]", "List or change muted warning codes",
+        "Example: :warnings off W2001
+Use :warnings on W2001 to restore it. Errors are always displayed."),
     help(":bindings", "[PREFIX]", "List names and runtime types", "Example: :bindings count"),
     help(":check", "PATH", "Check source against live bindings without running it",
         "Example: :check \"my draft.ject\"
@@ -1036,6 +1039,57 @@ type PositionedTokens = Vec<(crate::lexer::Token, crate::lexer::SourcePosition)>
 struct ReplOutput<'a> {
     renderer: &'a diagnostic::DiagnosticRenderer,
     columns: Option<usize>,
+    muted_warnings: &'a BTreeSet<String>,
+}
+
+impl ReplOutput<'_> {
+    fn render(&self, diagnostic: &diagnostic::Diagnostic, filename: Option<&str>, source: &str) {
+        if matches!(diagnostic.level, diagnostic::DiagnosticLevel::Warning)
+            && diagnostic
+                .code
+                .as_ref()
+                .is_some_and(|code| self.muted_warnings.contains(code))
+        {
+            return;
+        }
+        self.renderer.render(diagnostic, filename, Some(source));
+    }
+}
+
+fn configure_warnings(argument: &str, muted: &mut BTreeSet<String>) {
+    if argument.is_empty() {
+        if muted.is_empty() {
+            println!("No warning codes are muted.");
+        } else {
+            println!(
+                "Muted warning codes: {}",
+                muted.iter().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        return;
+    }
+    let mut parts = argument.split_whitespace();
+    let action = parts.next();
+    let code = parts.next().unwrap_or_default().to_ascii_uppercase();
+    if parts.next().is_some()
+        || !code.strip_prefix('W').is_some_and(|digits| {
+            digits.len() == 4 && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        eprintln!("Usage: :warnings [off CODE|on CODE] (example: :warnings off W2001)");
+        return;
+    }
+    match action {
+        Some("off") => {
+            println!("Muted warning {code}.");
+            muted.insert(code);
+        }
+        Some("on") => {
+            muted.remove(&code);
+            println!("Enabled warning {code}.");
+        }
+        _ => eprintln!("Usage: :warnings [off CODE|on CODE]"),
+    }
 }
 
 pub(crate) fn run(edit_cells: bool) {
@@ -1123,6 +1177,7 @@ pub(crate) fn run(edit_cells: bool) {
     let mut rejected: Option<(String, usize)> = None;
     let mut journal: Option<Journal> = None;
     let mut session_started = false;
+    let mut muted_warnings = BTreeSet::new();
     loop {
         let helper = editor.helper_mut().expect("installed REPL helper");
         helper.pending.clone_from(&buffer);
@@ -1136,6 +1191,7 @@ pub(crate) fn run(edit_cells: bool) {
             Ok(line) => {
                 let output = ReplOutput {
                     renderer: &renderer,
+                    muted_warnings: &muted_warnings,
                     columns: editor
                         .dimensions()
                         .map(|(width, _)| width)
@@ -1161,7 +1217,8 @@ pub(crate) fn run(edit_cells: bool) {
                                 &editor.helper().expect("installed REPL helper").import_names,
                                 prefix,
                             ),
-                            (":check", arg) => check_cell(arg, &linter, &renderer),
+                            (":check", arg) => check_cell(arg, &linter, &output),
+                            (":warnings", arg) => configure_warnings(arg, &mut muted_warnings),
                             (":load", arg) => {
                                 interrupt.store(false, Ordering::Relaxed);
                                 if let Some((source, outcome)) = load_cell(
@@ -1898,13 +1955,13 @@ fn parse_source_file(
     })
 }
 
-fn check_cell(argument: &str, linter: &Linter, renderer: &diagnostic::DiagnosticRenderer) {
+fn check_cell(argument: &str, linter: &Linter, output: &ReplOutput<'_>) {
     let Some(SourceFile {
         path,
         source,
         tokens,
         statements,
-    }) = parse_source_file(argument, "check", renderer)
+    }) = parse_source_file(argument, "check", output.renderer)
     else {
         return;
     };
@@ -1914,7 +1971,7 @@ fn check_cell(argument: &str, linter: &Linter, renderer: &diagnostic::Diagnostic
     let (diagnostics, has_errors) = snapshot.lint_repl(&statements);
     let filename = format!("{path:?}");
     for diagnostic in &diagnostics {
-        renderer.render(diagnostic, Some(&filename), Some(&source));
+        output.render(diagnostic, Some(&filename), &source);
     }
     if has_errors {
         eprintln!("Check failed for {path:?}. Nothing ran.");
@@ -2085,7 +2142,7 @@ fn evaluate(
         && std::io::stdout().is_terminal();
     if !defer_warnings {
         for diag in &diagnostics {
-            output.renderer.render(diag, filename, Some(source));
+            output.render(diag, filename, source);
         }
     }
     if has_errors {
@@ -2157,7 +2214,7 @@ fn evaluate(
     });
     if defer_warnings {
         for diag in &diagnostics {
-            output.renderer.render(diag, filename, Some(source));
+            output.render(diag, filename, source);
         }
     }
     candidate.retain_repl_bindings(&live);
