@@ -263,6 +263,13 @@ def main(executable):
             repl.fresh_prompt()
             repl.send("fixed_name\r")
             repl.result(42, preview=True)
+            repl.send("fixed_nam + 1\r")
+            repl.expect(rb"Use :edit failed to reopen this cell at the error.")
+            repl.fresh_prompt()
+            repl.send(":edit failed\r")
+            repl.fresh_prompt()
+            repl.send("\x1b[C" * len("fixed_nam") + "e\r")
+            repl.result(43, preview=True)
             wide = "東京" * 10
             repl.send(f'["{wide}", "{wide}"]\r')
             repl.expect(rb'\r\narray = (?:\x1b\[2m)?\[(?:\x1b\[0m)?\r\n  (?:\x1b\[32m)?"')

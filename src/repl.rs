@@ -1291,20 +1291,20 @@ pub(crate) fn run(edit_cells: bool) {
                             &output,
                         );
                         interrupt.store(false, Ordering::Relaxed);
+                        if let EvalOutcome::LintError(cursor) = outcome {
+                            if terminal {
+                                rejected = rejected_draft(&buffer, cursor);
+                            }
+                        }
                         finish_evaluation(outcome, &buffer, &mut session_started, &mut journal);
                     }
                     Err(error) => {
                         let diag =
                             diagnostic::parse_diagnostic(&error.message, error.line, error.column);
                         renderer.render(&diag, None, Some(&buffer));
-                        if terminal
-                            && buffer
-                                .chars()
-                                .all(|ch| !unsafe_path_character(ch) || matches!(ch, '\n' | '\t'))
-                        {
+                        if terminal {
                             let cursor = source_cursor(&buffer, error.line, error.column);
-                            rejected = Some((buffer.clone(), cursor));
-                            eprintln!("Use :edit failed to reopen this cell at the error.");
+                            rejected = rejected_draft(&buffer, cursor);
                         }
                     }
                 }
@@ -1383,6 +1383,17 @@ fn history_preview(source: &str) -> String {
         preview.push('…');
     }
     preview
+}
+
+fn rejected_draft(source: &str, cursor: usize) -> Option<(String, usize)> {
+    if source
+        .chars()
+        .any(|ch| unsafe_path_character(ch) && !matches!(ch, '\n' | '\t'))
+    {
+        return None;
+    }
+    eprintln!("Use :edit failed to reopen this cell at the error.");
+    Some((source.to_owned(), cursor))
 }
 
 fn source_cursor(source: &str, line: Option<usize>, column: Option<usize>) -> usize {
@@ -1952,7 +1963,7 @@ fn load_cell(
     );
     match outcome {
         EvalOutcome::Complete => println!("Loaded {path:?}."),
-        EvalOutcome::LintError => eprintln!("Cannot load {path:?}: nothing ran."),
+        EvalOutcome::LintError(_) => eprintln!("Cannot load {path:?}: nothing ran."),
         EvalOutcome::RuntimeError => {
             eprintln!("Stopped loading {path:?}; earlier effects were not undone.")
         }
@@ -2034,7 +2045,7 @@ fn restore_session(
 #[derive(PartialEq, Eq)]
 enum EvalOutcome {
     Complete,
-    LintError,
+    LintError(usize),
     RuntimeError,
 }
 
@@ -2062,7 +2073,7 @@ fn finish_evaluation(
                 eprintln!("Recording stopped after a runtime error. The journal preserves earlier completed cells only.");
             }
         }
-        EvalOutcome::LintError => {}
+        EvalOutcome::LintError(_) => {}
     }
 }
 
@@ -2083,7 +2094,13 @@ fn evaluate(
         output.renderer.render(diag, filename, Some(source));
     }
     if has_errors {
-        return EvalOutcome::LintError;
+        let cursor = diagnostics
+            .iter()
+            .find(|diagnostic| matches!(diagnostic.level, diagnostic::DiagnosticLevel::Error))
+            .map_or(source.len(), |diagnostic| {
+                source_cursor(source, diagnostic.line, diagnostic.column)
+            });
+        return EvalOutcome::LintError(cursor);
     }
     let mut completed = 0;
     let mut outcome = EvalOutcome::Complete;
