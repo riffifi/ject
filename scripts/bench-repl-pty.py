@@ -43,11 +43,24 @@ def main():
     binary = str(args.binary.resolve(strict=True))
     print(platform.platform(), platform.machine(), f"logical CPUs={os.cpu_count()}")
     os.environ["NO_COLOR"] = "1"
+    passed = True
+    for bindings in (0, 512):
+        print(f"Session with {bindings} additional submitted bindings")
+        edits, completions = collect(binary, args.samples, bindings)
+        passed = report("Single-character editing", edits, 30) and passed
+        passed = report("Cached binding completion", completions, 75) and passed
+    return int(args.check and not passed)
+
+
+def collect(binary, samples, bindings):
     edits, completions = [], []
     with tempfile.TemporaryDirectory() as root, suite.Session(binary, root, columns=80) as repl:
+        for index in range(bindings):
+            repl.send(f"let synthetic_{index:04d} = {index}\r")
+            repl.fresh_prompt()
         repl.send("let latency_fixture = 42\r")
         repl.fresh_prompt()
-        for index in range(args.samples + 5):
+        for index in range(samples + 5):
             edit = measure(repl, "7", rb"7")
             repl.send("\x03")
             repl.fresh_prompt()
@@ -63,9 +76,7 @@ def main():
                 edits.append(edit)
                 completions.append(completion)
         repl.finish()
-    passed = report("Single-character editing", edits, 30)
-    passed = report("Cached binding completion", completions, 75) and passed
-    return int(args.check and not passed)
+    return edits, completions
 
 
 if __name__ == "__main__":
